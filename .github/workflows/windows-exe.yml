@@ -17,6 +17,11 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.98.1
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
       - name: Build freefall-windows.exe (release)
         shell: pwsh
         run: |
@@ -27,9 +32,21 @@ jobs:
           New-Item -ItemType Directory -Force -Path out | Out-Null
           Copy-Item -LiteralPath $exe -Destination out\freefall-windows.exe -Force
 
+      - name: Build Windows MSI installer
+        shell: pwsh
+        run: |
+          & .\clients\windows\packaging\build-msi.ps1 -HostPython python
+
       - name: Upload freefall-windows-exe
         uses: actions/upload-artifact@v4
         with:
           name: freefall-windows-exe
           path: out/freefall-windows.exe
+          if-no-files-found: error
+
+      - name: Upload freefall-windows-msi
+        uses: actions/upload-artifact@v4
+        with:
+          name: freefall-windows-msi
+          path: clients/windows/packaging/out/*.msi
           if-no-files-found: error
