@@ -32,7 +32,10 @@ from .session import Session
 def socket_path(port):
     directory = Path.home() / ".freefall"
     if sys.platform == "win32":
+        from .._win32 import apply_private_acl
+
         directory.mkdir(parents=True, exist_ok=True)
+        apply_private_acl(directory, is_dir=True)
         return directory / f"control-{port}.json"
     directory.mkdir(mode=0o700, exist_ok=True)
     info = directory.stat()
@@ -256,6 +259,10 @@ async def _start_windows_control(hub, path):
     try:
         fd, name = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
         tmp = Path(name)
+        if sys.platform == "win32":
+            from .._win32 import apply_private_acl
+
+            apply_private_acl(tmp, is_dir=False)
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(json.dumps({"port": server.sockets[0].getsockname()[1], "token": token}))
         os.replace(tmp, path)

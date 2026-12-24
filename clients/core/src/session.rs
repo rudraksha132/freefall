@@ -167,6 +167,12 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
     }
 }
 
+/// Interactive confirmation callback (`confirm.request`): returns true to approve.
+pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
+const MAX_CLIPBOARD_PNG: usize = 12 * 1024 * 1024;
+const PNG_MAGIC: [u8; 4] = [0x89, 0x50, 0x4E, 0x47];
+
 pub struct Client<T: Transport> {
     pub cfg: ClientConfig,
     t: T,
@@ -192,6 +198,10 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Interactive confirmation handler (`confirm.request`), if any.
+    confirm: Option<ConfirmHandler>,
+    /// Last `client.state` payload sent, to emit only on change.
+    last_state: Option<ClientState>,
     /// The last pixel click this client posted, with the frame it was in:
     /// a password field under it has focus for the `type` after it.
     clicked: Option<((i64, i64), Mapping)>,
@@ -229,6 +239,8 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm: None,
+            last_state: None,
             clicked: None,
             secure_focus: false,
             log: Vec::new(),
@@ -237,6 +249,10 @@ impl<T: Transport> Client<T> {
             results: Vec::new(),
             refusals: Vec::new(),
         }
+    }
+
+    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
+        self.confirm = Some(handler);
     }
 
     pub fn now(&self) -> f64 {
@@ -490,7 +506,19 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let _ = self.poll_user();
+                let approved = if self.stopped {
+                    false
+                } else if self.cfg.confirm == ConfirmPolicy::Approve {
+                    true
+                } else if let Some(mut handler) = self.confirm.take() {
+                    let ok = handler(r);
+                    self.confirm = Some(handler);
+                    let _ = self.poll_user();
+                    ok && !self.stopped
+                } else {
+                    false
+                };
                 // The summary is the line asked about: a typed value prints as its length.
                 self.log
                     .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
@@ -608,6 +636,9 @@ impl<T: Transport> Client<T> {
         }
         if let Line::Open { target } = &line {
             return self.open(target);
+        }
+        if matches!(&line, Line::Copy { .. }) {
+            return self.copy_picture(c);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -751,19 +782,37 @@ impl<T: Transport> Client<T> {
     }
 
     /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
-        }
+    /// that app (`Notepad` is `notepad.exe`).
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        let bound = match &self.cfg.scope {
+            CaptureScope::Private { name: target, .. } => Some(target.clone()),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        let outcome = self.b.input.open(name, self.cfg.mode, bound.as_deref())?;
         if self.cfg.mode == Mode::DryRun {
             return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        let mut observed = json!({ "via": "shell", "open": outcome.kind.as_str() });
+        if let Some(app) = outcome.opened_app {
+            observed["opened_app"] = json!(app);
+        }
+        Ok(observed)
+    }
+
+    /// `copy X Y W H`: put the PNG cut by the brain onto the OS clipboard.
+    fn copy_picture(&mut self, c: &WireCommand) -> Result<Value, String> {
+        let Some(img) = &c.image else {
+            return Err("bad_command: copy came without a picture".into());
+        };
+        let png = media::decode_base64(&img.png).map_err(|_| "bad_command: copy came without a picture".to_string())?;
+        if png.is_empty() || png.len() > MAX_CLIPBOARD_PNG || !png.starts_with(&PNG_MAGIC) {
+            return Err("bad_command: copy came without a picture".into());
+        }
+        if self.cfg.mode == Mode::DryRun {
+            return Ok(json!({ "via": "dry-run", "planned": ["copy"], "copied": "picture" }));
+        }
+        self.b.input.copy_image(&png)?;
+        Ok(json!({ "via": "clipboard", "copied": "picture" }))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
@@ -916,7 +965,32 @@ impl<T: Transport> Client<T> {
             pointer,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
         };
+        self.last_state = Some(state.clone());
         self.send(ev::CLIENT_STATE, &state)
+    }
+
+    /// Read live held keys, pointer and frontmost target from the backends and
+    /// send `client.state` when any field changed.
+    pub fn sync_state(&mut self) -> Result<(), String> {
+        let held = self.b.input.held();
+        let pointer = self
+            .b
+            .probe
+            .pointer()
+            .map(|[x, y]| Point { x, y })
+            .unwrap_or(Point { x: 0.0, y: 0.0 });
+        let frontmost = self.b.probe.frontmost();
+        let state = ClientState {
+            held,
+            frontmost_app: privacy::frontmost_for_wire(frontmost, &self.cfg.scope),
+            pointer,
+            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+        };
+        if self.last_state.as_ref() != Some(&state) {
+            self.last_state = Some(state.clone());
+            self.send(ev::CLIENT_STATE, &state)?;
+        }
+        Ok(())
     }
 
     /// The CLI prints these once at exit, after releasing input.

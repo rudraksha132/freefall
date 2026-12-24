@@ -90,18 +90,23 @@ def test_macos_key_descriptions_keep_quartz_codes_and_flags(monkeypatch):
 
 
 def test_normalize_absolute_handles_multi_monitor_and_clamps():
+    import math
     from freefall.act.windows import normalize_absolute
 
-    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (0, 0)
-    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (65535, 65535)
+    def center(pixel: int, span: int) -> int:
+        return math.ceil(((pixel + 0.5) * 65536.0 / span) - 0.5)
+
+    assert normalize_absolute(0, 0, 0, 0, 1920, 1080) == (center(0, 1920), center(0, 1080))
+    assert normalize_absolute(1919, 1079, 0, 0, 1920, 1080) == (center(1919, 1920), center(1079, 1080))
     assert normalize_absolute(0, 0, -1920, -200, 3200, 1280) == (
-        round(1920 * 65535 / 3199),
-        round(200 * 65535 / 1279),
+        center(1920, 3200),
+        center(200, 1280),
     )
     assert normalize_absolute(-9999, 9999, 0, 0, 1920, 1080) == (0, 65535)
 
 
 def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
+    import math
     from freefall.act import windows as W
     from freefall._win32 import OUR_TAG
     from freefall.act.events import OSEvent
@@ -112,8 +117,8 @@ def test_mouse_move_is_absolute_virtual_desk_and_tagged(backend):
     inp = sent[0][0]
     assert inp.type == W.INPUT_MOUSE
     assert inp.mi.dwFlags == (W.MOUSEEVENTF_MOVE | W.MOUSEEVENTF_ABSOLUTE | W.MOUSEEVENTF_VIRTUALDESK)
-    assert inp.mi.dx == round(959.5 * 65535 / 1919)
-    assert inp.mi.dy == round(539.5 * 65535 / 1079)
+    assert inp.mi.dx == math.ceil(((959 + 0.5) * 65536.0 / 1920) - 0.5)
+    assert inp.mi.dy == math.ceil(((539 + 0.5) * 65536.0 / 1080) - 0.5)
     assert inp.mi.dwExtraInfo == OUR_TAG
 
 

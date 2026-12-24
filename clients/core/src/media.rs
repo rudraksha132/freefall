@@ -47,6 +47,47 @@ pub fn decode(frame: &[u8]) -> Result<(MediaKind, f64, u32, &[u8]), String> {
     Ok((kind, ts, seq, &frame[HEADER_BYTES..]))
 }
 
+pub fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    fn val(b: u8) -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("invalid base64 character".into()),
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.is_empty() || clean.len() % 4 != 0 {
+        return Err("invalid base64 length".into());
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for (idx, chunk) in clean.chunks_exact(4).enumerate() {
+        let is_last = (idx + 1) * 4 == clean.len();
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        match (chunk[2], chunk[3]) {
+            (b'=', b'=') if is_last => {
+                out.push((a << 2) | (b >> 4));
+            }
+            (c2, b'=') if is_last => {
+                let c = val(c2)?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+            }
+            (c2, c3) => {
+                let c = val(c2)?;
+                let d = val(c3)?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -60,5 +101,15 @@ mod tests {
         assert_eq!((k, ts, seq, p), (MediaKind::ScreenFrame, 0.5, 17, &b"jpeg"[..]));
         assert!(decode(&f[..5]).is_err());
         assert!(decode(&encode(MediaKind::VoiceOut, f64::NAN, 1, b"")).is_err());
+    }
+
+    #[test]
+    fn decodes_standard_base64() {
+        assert_eq!(decode_base64("SGVsbG8=").unwrap(), b"Hello");
+        assert_eq!(decode_base64("SGk=").unwrap(), b"Hi");
+        assert_eq!(decode_base64("TWFu").unwrap(), b"Man");
+        assert!(decode_base64("").is_err());
+        assert!(decode_base64("A===").is_err());
+        assert!(decode_base64("AAAA=AAA").is_err());
     }
 }

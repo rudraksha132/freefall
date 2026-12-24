@@ -1133,8 +1133,14 @@ def test_run_logs_are_owner_only(tmp_path):
     t = Telemetry(tmp_path / "runs", SessionClock())
     t.event("x", text="typed secret")
     t.close()
-    assert (tmp_path / "runs").stat().st_mode & 0o777 == 0o700
-    assert t.path.stat().st_mode & 0o777 == 0o600
+    if sys.platform == "win32":
+        from freefall._win32 import check_private_acl
+
+        assert check_private_acl(tmp_path / "runs")[0] == "private"
+        assert check_private_acl(t.path)[0] == "private"
+    else:
+        assert (tmp_path / "runs").stat().st_mode & 0o777 == 0o700
+        assert t.path.stat().st_mode & 0o777 == 0o600
     assert read_run(t.path)[0]["text"] == "typed secret"
 
 

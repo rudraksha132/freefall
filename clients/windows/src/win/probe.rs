@@ -224,6 +224,28 @@ impl ProcessProbe for WinProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         start_time(pid)
     }
+
+    fn pointer(&self) -> Option<[f64; 2]> {
+        let mut pt = windows::Win32::Foundation::POINT::default();
+        // SAFETY: `pt` is valid for the duration of the call.
+        unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut pt) }
+            .ok()
+            .map(|()| [pt.x as f64, pt.y as f64])
+    }
+
+    fn frontmost(&self) -> Option<freefall_client_core::privacy::TargetBinding> {
+        // SAFETY: reads the current foreground window handle.
+        let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
+        if fg.is_invalid() {
+            return None;
+        }
+        let (pid, _) = owner_of(fg);
+        if pid == 0 {
+            return None;
+        }
+        let start = start_time(pid)?;
+        Some(freefall_client_core::privacy::TargetBinding { pid, start_time: start })
+    }
 }
 
 #[cfg(test)]

@@ -58,6 +58,31 @@ pub trait Accessibility {
     fn act(&mut self, target: TargetBinding, element: &AxElement, action: &AxAction) -> Result<&'static str, String>;
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenKind {
+    App,
+    Folder,
+    Url,
+    Draft,
+}
+
+impl OpenKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OpenKind::App => "app",
+            OpenKind::Folder => "folder",
+            OpenKind::Url => "url",
+            OpenKind::Draft => "draft",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenOutcome {
+    pub kind: OpenKind,
+    pub opened_app: Option<String>,
+}
+
 pub trait Input {
     /// `input_backend` in session.create.
     fn name(&self) -> &'static str;
@@ -88,6 +113,20 @@ pub trait Input {
     /// fire. Backends that hold a button override it.
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_all()
+    }
+    /// Open an app, folder, or validated link (`open "..."`).
+    fn open(&mut self, _target: &str, mode: Mode, _bound: Option<&str>) -> Result<OpenOutcome, String> {
+        if mode == Mode::DryRun {
+            return Ok(OpenOutcome {
+                kind: OpenKind::App,
+                opened_app: None,
+            });
+        }
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+    /// Put PNG image bytes on the OS clipboard (`copy X Y W H`).
+    fn copy_image(&mut self, _png: &[u8]) -> Result<(), String> {
+        Err("bad_command: this client cannot copy pictures to the clipboard yet".into())
     }
 }
 

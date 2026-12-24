@@ -98,10 +98,15 @@ def normalize_absolute(x: float, y: float, left: int, top: int, width: int, heig
     """Virtual-screen pixel -> SendInput ABSOLUTE 0..65535 coordinates."""
 
     def axis(value: float, origin: int, span: int) -> int:
-        if span <= 1:
+        if span <= 0:
             return 0
-        scaled = round((value - origin) * 65535 / (span - 1))
-        return max(0, min(65535, int(scaled)))
+        if value < origin:
+            return 0
+        if value >= origin + span:
+            return 65535
+        pixel = int(value // 1) - origin
+        scaled = int(-((((pixel + 0.5) * 65536.0 / span) - 0.5) * -1 // 1))
+        return max(0, min(65535, scaled))
 
     return axis(x, left, width), axis(y, top, height)
 

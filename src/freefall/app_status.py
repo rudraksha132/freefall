@@ -13,6 +13,8 @@ not for the terminal.
 from __future__ import annotations
 
 import json
+import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -27,7 +29,23 @@ def status_path(home: Path | None = None) -> Path:
 
 
 def installed_app(home: Path | None = None) -> Path | None:
-    """Freefall.app in /Applications or ~/Applications, else None."""
+    """Freefall.app in /Applications or ~/Applications, or Windows MSI install."""
+    if sys.platform == "win32":
+        for root in (
+            os.environ.get("ProgramFiles"),
+            os.environ.get("ProgramFiles(x86)"),
+            os.environ.get("LOCALAPPDATA"),
+        ):
+            if not root:
+                continue
+            for rel in (
+                Path("Freefall/bin/freefall-windows.exe"),
+                Path("Programs/Freefall/bin/freefall-windows.exe"),
+            ):
+                exe = Path(root) / rel
+                if exe.is_file():
+                    return exe.parent.parent
+        return None
     home = home or Path.home()
     for place in APP_PLACES:
         path = place if place.is_absolute() else home / place
@@ -77,6 +95,10 @@ def report(status: dict | None, app: Path | None, now: float | None = None) -> t
     """(lines to print, fixes) for Freefall.app's own permissions."""
     now = time.time() if now is None else now
     if status is None:
+        if sys.platform == "win32":
+            if app is None:
+                return ["Freefall Windows app: not installed in Program Files (CLI only)."], []
+            return [f"Freefall Windows app at {app}: installed."], []
         if app is None:
             return ["Freefall.app: not found in /Applications or ~/Applications (CLI only)."], []
         return [f"Freefall.app at {app}: no check recorded yet."], [

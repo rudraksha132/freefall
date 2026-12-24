@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -53,8 +54,17 @@ class TaskStore:
         in_memory = str(path) == ":memory:"
         if not in_memory:
             # Private like the brain's control socket, which shares this folder.
-            Path(path).parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            parent = Path(path).parent
+            parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if sys.platform == "win32":
+                from .._win32 import apply_private_acl
+
+                apply_private_acl(parent, is_dir=True)
         self.db = sqlite3.connect(str(path))
+        if not in_memory and sys.platform == "win32":
+            from .._win32 import apply_private_acl
+
+            apply_private_acl(Path(path), is_dir=False)
         self.db.executescript(SCHEMA)
         self.session = session
         self.next_id = next_id

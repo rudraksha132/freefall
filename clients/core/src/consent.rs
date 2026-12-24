@@ -12,7 +12,9 @@
 use std::collections::BTreeSet;
 use std::io::{BufRead, IsTerminal, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
+use freefall_protocol::ConfirmRequest;
 use serde::{Deserialize, Serialize};
 
 /// The file the accepted recipients live in, under `~/.freefall`.
@@ -176,8 +178,17 @@ fn create_private_dir(dir: &Path) -> std::io::Result<()> {
 /// The question on stderr, the answer from stdin; None when stdin is not a
 /// terminal (a menu entry, a pipe) or at end of input.
 fn ask_terminal(question: &str) -> Option<String> {
+    ask_terminal_flushed(question, &|| Ok(()))
+}
+
+/// Like [`ask_terminal`], but flushes buffered keystrokes first and fails
+/// closed (`None`) if the flush fails.
+pub fn ask_terminal_flushed(question: &str, flush: &dyn Fn() -> Result<(), String>) -> Option<String> {
     let stdin = std::io::stdin();
     if !stdin.is_terminal() {
+        return None;
+    }
+    if flush().is_err() {
         return None;
     }
     eprint!("{question}");
@@ -187,6 +198,57 @@ fn ask_terminal(question: &str) -> Option<String> {
         Ok(0) | Err(_) => None,
         Ok(_) => Some(line),
     }
+}
+
+/// Explicit consent before enabling Drive mode (moves the real mouse and types).
+/// `--yes` (screen sharing) never grants Drive mode; only `--yes-drive` or
+/// typing `drive` in a terminal does.
+pub fn check_drive_consent(
+    yes_drive: bool,
+    flush: &dyn Fn() -> Result<(), String>,
+    ask: &mut dyn FnMut(&str) -> Option<String>,
+) -> Result<(), String> {
+    if yes_drive {
+        return Ok(());
+    }
+    let prompt = "DRIVE mode moves your mouse and types on this computer. Esc twice stops it.\n\
+                  Type 'drive' to continue: ";
+    if flush().is_err() {
+        return Err("aborted: could not clear keys typed before the drive prompt".into());
+    }
+    match ask(prompt) {
+        None => Err("aborted: drive mode needs an interactive terminal to type 'drive' (or pass --yes-drive)".into()),
+        Some(ans) if ans.trim().eq_ignore_ascii_case("drive") => Ok(()),
+        Some(_) => Err("aborted: drive mode was not accepted".into()),
+    }
+}
+
+/// Interactive terminal confirmation for `confirm.request`: fails closed on
+/// non-TTY, failed flush, EOF, timeout, or anything other than `y` / `yes`.
+pub fn confirm_terminal(req: &ConfirmRequest, flush: &dyn Fn() -> Result<(), String>) -> bool {
+    confirm_with(req, flush, &|q| ask_terminal_flushed(q, flush))
+}
+
+pub fn confirm_with(
+    req: &ConfirmRequest,
+    flush: &dyn Fn() -> Result<(), String>,
+    ask: &dyn Fn(&str) -> Option<String>,
+) -> bool {
+    if flush().is_err() {
+        return false;
+    }
+    let secs = req.countdown_s.max(0.0).ceil() as u64;
+    let prompt = format!("\n[Freefall confirm ({secs}s)] {} — approve? [y/N]: ", req.summary);
+    let started = Instant::now();
+    let Some(ans) = ask(&prompt) else {
+        return false;
+    };
+    if req.countdown_s > 0.0 && started.elapsed() > Duration::from_secs_f64(req.countdown_s) {
+        eprintln!("confirmation timed out; denied");
+        return false;
+    }
+    let trimmed = ans.trim().to_ascii_lowercase();
+    matches!(trimmed.as_str(), "y" | "yes")
 }
 
 #[cfg(test)]

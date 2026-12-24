@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input};
+use crate::backend::{Accessibility, AxAction, Backends, Capture, Frame, Input, OpenKind, OpenOutcome};
 use crate::plan::{Held, PlannedEvent};
 use crate::privacy::{AxNode, CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use crate::protocol::{AxElement, DisplayInfo, Mode};
@@ -134,6 +134,8 @@ pub struct FakeInput {
     /// Every release, with what it let go of.
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
+    pub copied: Rc<RefCell<Vec<Vec<u8>>>>,
 }
 
 impl Input for FakeInput {
@@ -176,6 +178,25 @@ impl Input for FakeInput {
         let ups = self.held.borrow().let_go_events();
         self.release_with(ups)
     }
+    fn open(&mut self, target: &str, mode: Mode, bound: Option<&str>) -> Result<OpenOutcome, String> {
+        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+        if let Some(b) = bound
+            && app(target) != app(b)
+        {
+            return Err("off_target_app".into());
+        }
+        if mode != Mode::DryRun {
+            self.opened.borrow_mut().push(target.to_string());
+        }
+        Ok(OpenOutcome {
+            kind: OpenKind::App,
+            opened_app: (mode == Mode::Drive).then(|| target.to_string()),
+        })
+    }
+    fn copy_image(&mut self, png: &[u8]) -> Result<(), String> {
+        self.copied.borrow_mut().push(png.to_vec());
+        Ok(())
+    }
 }
 
 impl FakeInput {
@@ -192,11 +213,19 @@ impl FakeInput {
 #[derive(Default, Clone)]
 pub struct FakeProbe {
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub pointer_pos: Rc<RefCell<Option<[f64; 2]>>>,
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
 }
 
 impl ProcessProbe for FakeProbe {
     fn start_time(&self, pid: u32) -> Option<u64> {
         self.alive.borrow().get(&pid).copied()
+    }
+    fn pointer(&self) -> Option<[f64; 2]> {
+        *self.pointer_pos.borrow()
+    }
+    fn frontmost(&self) -> Option<TargetBinding> {
+        *self.front.borrow()
     }
 }
 
@@ -211,7 +240,11 @@ pub struct FakeHandles {
     pub held: Rc<RefCell<Held>>,
     pub released: Rc<RefCell<Vec<Vec<String>>>>,
     pub fail_after: Rc<RefCell<Option<usize>>>,
+    pub opened: Rc<RefCell<Vec<String>>>,
+    pub copied: Rc<RefCell<Vec<Vec<u8>>>>,
     pub alive: Rc<RefCell<HashMap<u32, u64>>>,
+    pub pointer_pos: Rc<RefCell<Option<[f64; 2]>>>,
+    pub front: Rc<RefCell<Option<TargetBinding>>>,
     pub password_managers: Rc<RefCell<Vec<[f64; 4]>>>,
     pub plans: Rc<RefCell<Vec<CapturePlan>>>,
     pub opens_during_grab: Rc<RefCell<Vec<[f64; 4]>>>,
@@ -231,6 +264,7 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
             on_screen: true,
         });
         probe.alive.borrow_mut().insert(t.pid, t.start_time);
+        *probe.front.borrow_mut() = Some(t);
     }
     let ax = FakeAccessibility::default();
     let input = FakeInput::default();
@@ -244,7 +278,11 @@ pub fn backends(target: Option<TargetBinding>) -> (Backends, FakeHandles) {
         held: input.held.clone(),
         released: input.released.clone(),
         fail_after: input.fail_after.clone(),
+        opened: input.opened.clone(),
+        copied: input.copied.clone(),
         alive: probe.alive.clone(),
+        pointer_pos: probe.pointer_pos.clone(),
+        front: probe.front.clone(),
         password_managers: capture.password_managers.clone(),
         plans: capture.plans.clone(),
         opens_during_grab: capture.opens_during_grab.clone(),

@@ -3,14 +3,20 @@
 
 pub mod ax;
 pub mod capture;
+pub mod clipboard;
 pub mod input;
 pub mod jpeg;
 pub mod monitor;
+pub mod open;
 pub mod probe;
+
+use std::io::IsTerminal;
 
 use freefall_client_core::backend::Backends;
 use freefall_client_core::privacy::TargetBinding;
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::Console::{FlushConsoleInputBuffer, GetStdHandle, STD_INPUT_HANDLE};
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
 
 use crate::winlist;
@@ -23,9 +29,24 @@ pub fn init() -> Result<(), String> {
         // Fails when already set (by a manifest): fine either way.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
-        if hr.is_err() {
+        if hr.is_err() && hr != RPC_E_CHANGED_MODE {
             return Err(format!("COM: {}", windows::core::Error::from(hr)));
         }
+    }
+    Ok(())
+}
+
+/// Discard queued keystrokes from the Windows console input buffer before prompting.
+pub fn flush_console_input() -> Result<(), String> {
+    if !std::io::stdin().is_terminal() {
+        return Ok(());
+    }
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE).map_err(|e| format!("console GetStdHandle failed: {e}"))?;
+        if handle.is_invalid() {
+            return Err("console handle is invalid".into());
+        }
+        FlushConsoleInputBuffer(handle).map_err(|e| format!("FlushConsoleInputBuffer failed: {e}"))?;
     }
     Ok(())
 }

@@ -86,6 +86,13 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// Copy a region picture from `WireCommand.image` to the clipboard.
+    Copy {
+        x: i64,
+        y: i64,
+        w: i64,
+        h: i64,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -334,6 +341,18 @@ pub fn parse(line: &str) -> Result<Line, String> {
                 return Err("open needs an app or folder name".into());
             }
             Line::Open { target }
+        }
+        "copy" => {
+            let (x, y, w, h) = (
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+                int(toks.next())?,
+            );
+            if w <= 0 || h <= 0 {
+                return Err("copy needs positive width and height".into());
+            }
+            Line::Copy { x, y, w, h }
         }
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),

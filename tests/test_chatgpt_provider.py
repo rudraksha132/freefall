@@ -31,9 +31,7 @@ from freefall.types import Frame
 STUB = Path(__file__).with_name("codex_stub.py")
 MSGS = [Message("system", "SYSTEM PROMPT"), Message("user", "Task: open a new Safari tab")]
 FRAME = Frame(b"\xff\xd8jpeg", 64, 40, 0.0)
-# Trusting a Codex rests on POSIX owners and mode bits; on Windows none is
-# trusted (test_doctor_without_posix_ownership_checks), and the stub runs by shebang.
-posix_only = pytest.mark.skipif(sys.platform == "win32", reason="no Codex is trusted on Windows yet")
+posix_only = pytest.mark.skipif(sys.platform == "win32", reason="tests POSIX mode bits and symlinks")
 
 
 @pytest.fixture(autouse=True)
@@ -50,19 +48,28 @@ def codex(tmp_path, monkeypatch):
     """A `codex` executable that is the stub, plus its JSONL log. Freefall gives
     Codex a trimmed environment, so the stub's settings travel in a file the
     wrapper loads, not in environment variables."""
-    if sys.platform == "win32":
-        pytest.skip("no Codex is trusted on Windows yet")
-    exe = tmp_path / "bin" / "codex"
-    exe.parent.mkdir()
+    (tmp_path / "bin").mkdir()
     settings = tmp_path / "stub-settings.json"
     log = tmp_path / "codex.jsonl"
-    exe.write_text(
-        f"#!{sys.executable}\nimport json, os, runpy\n"
-        f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
-        f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
-        encoding="utf-8",
-    )
-    exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
+    if sys.platform == "win32":
+        runner = tmp_path / "stub_runner.py"
+        runner.write_text(
+            f"import json, os, runpy\n"
+            f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
+            f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        exe = tmp_path / "bin" / "codex.cmd"
+        exe.write_text(f'@echo off\r\n"{sys.executable}" "{runner}" %*\r\n', encoding="utf-8")
+    else:
+        exe = tmp_path / "bin" / "codex"
+        exe.write_text(
+            f"#!{sys.executable}\nimport json, os, runpy\n"
+            f"os.environ.update(json.load(open({str(settings)!r}, encoding='utf-8')))\n"
+            f"runpy.run_path({str(STUB)!r}, run_name='__main__')\n",
+            encoding="utf-8",
+        )
+        exe.chmod(exe.stat().st_mode | stat.S_IXUSR)
 
     def mode(value):
         settings.write_text(json.dumps({"CODEX_STUB_LOG": str(log), "CODEX_STUB_MODE": value}), encoding="utf-8")
@@ -101,7 +108,6 @@ def make_exe(path: Path, mode=0o755) -> Path:
     return path
 
 
-@posix_only
 def test_find_codex_uses_trusted_folders_and_never_installs(tmp_path):
     home = tmp_path / "home"
     exe = make_exe(home / ".local/bin/codex")
@@ -119,8 +125,9 @@ def unexpected_status(_):
 
 
 def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
-    """Windows has no getuid. Neither discovery nor an explicit path can establish trust."""
+    """Platforms without getuid or Windows ACLs cannot establish trust."""
     exe = make_exe(tmp_path / "bin/codex")
+    monkeypatch.setattr(chatgpt, "sys", SimpleNamespace(platform="plan9"))
     monkeypatch.delattr(os, "getuid", raising=False)
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
     monkeypatch.setenv("PATH", str(exe.parent))
@@ -141,14 +148,14 @@ def test_doctor_without_posix_ownership_checks(tmp_path, monkeypatch):
         collect(get_provider("codex:", cfg))
 
 
-@posix_only
 def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monkeypatch):
     """PATH=. or an empty PATH entry must not pick ./codex from wherever the brain runs."""
     work = tmp_path / "work"
     planted = make_exe(work / "codex")
     monkeypatch.chdir(work)
     nobody = tmp_path / "nobody"
-    for path in [".", "", ":", "./", "work", f"{work}", f"::{work}:", "bin:."]:
+    sep = os.pathsep
+    for path in [".", "", sep, "./", "work", f"{work}", f"{sep}{sep}{work}{sep}", f"bin{sep}."]:
         assert chatgpt.find_codex(None, env={"PATH": path}, home=nobody) is None, path
     # A relative explicit choice is refused too, even though ./codex exists.
     assert chatgpt.find_codex(SimpleNamespace(codex_bin="codex"), env={}, home=nobody) is None
@@ -156,7 +163,7 @@ def test_relative_empty_and_current_folder_path_entries_never_run(tmp_path, monk
     assert chatgpt.find_codex(None, env={"FREEFALL_CODEX_BIN": "codex"}, home=nobody) is None
     # An absolute PATH folder that is not the current folder is fine.
     other = make_exe(tmp_path / "tools/codex")
-    assert chatgpt.find_codex(None, env={"PATH": f".:{other.parent}"}, home=nobody) == str(other)
+    assert chatgpt.find_codex(None, env={"PATH": f".{sep}{other.parent}"}, home=nobody) == str(other)
     assert planted.exists()
 
 
@@ -175,7 +182,6 @@ def test_a_cloned_repo_config_cannot_choose_the_codex_binary(tmp_path, monkeypat
     assert config.load_config(tmp_path / "repo/freefall.toml").codex_bin == str(planted)  # explicit --config
 
 
-@posix_only
 def test_usual_install_folders_win_over_earlier_path_folders(tmp_path):
     home = tmp_path / "home"
     installed = make_exe(home / ".local/bin/codex")
@@ -249,7 +255,11 @@ def test_login_status_runs_only_the_cli(codex):
     assert chatgpt.login_status(codex.exe) == "chatgpt"
     assert [e["argv"] for e in codex.entries()] == [["login", "status"]]
     env = set(codex.entries()[0]["env"]) - {"CODEX_STUB_LOG", "CODEX_STUB_MODE"}
-    assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
+    if sys.platform == "win32":
+        keep = {k.upper() for k in chatgpt._ENV_KEEP} | {"PATH"}
+        assert {k.upper() for k in env} <= keep | {k.upper() for k in env if k.upper().startswith("LC_")}
+    else:
+        assert env <= chatgpt._ENV_KEEP | {"PATH"} | {k for k in env if k.startswith("LC_")}
 
 
 def test_doctor_reports_presence_and_sign_in_without_tokens(codex):
@@ -400,7 +410,8 @@ def test_codex_gets_a_trimmed_environment_and_no_api_keys(codex, monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-for-codex-0000")
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test-0000")
     monkeypatch.setenv("FREEFALL_APP_KEYS", "OPENAI_API_KEY")
-    monkeypatch.setenv("PATH", f".:{codex.home}/bin:/usr/bin")
+    sep = os.pathsep
+    monkeypatch.setenv("PATH", f".{sep}{codex.home / 'bin'}{sep}/usr/bin")
     collect(provider_for(codex))
     runs = [e for e in codex.entries() if "argv" in e]
     kinds = {
@@ -831,44 +842,56 @@ def test_open_a_new_safari_tab_reaches_a_dry_run_action_on_fixture_app(codex):
     command for the FixtureApp client, acknowledged, task done."""
     cfg = Config(provider="chatgpt:", decider="local", codex_bin=codex.exe, data_dir=str(codex.home / "data"))
 
+    async def exercise(ws):
+        await send(
+            ws,
+            "session.create",
+            mode="dry-run",
+            modes=["dry-run", "background", "drive"],
+            target_app="FixtureApp",
+        )
+        await ws.send(jpeg_frame())
+        await send(ws, "input.text.append", text="open a new Safari tab")
+        async with asyncio.timeout(15):
+            while True:
+                ev = json.loads(await ws.recv())
+                events.append(ev)
+                d = ev["data"]
+                if ev["type"] == "computer.commands":
+                    for c in d["cmds"]:
+                        await send(
+                            ws,
+                            "computer.command.results",
+                            results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)],
+                        )
+                elif ev["type"] == "error":
+                    raise AssertionError(d)
+                elif ev["type"] == "task.updated" and d.get("state") in ("done", "stopped", "failed"):
+                    break
+
     async def run():
         hub = Hub(cfg)
-        events = []
         try:
-            with TemporaryDirectory(dir="/tmp") as tmp:
-                async with (
-                    unix_serve(hub.websocket, tmp + "/ws"),
-                    unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
-                ):
-                    await send(
-                        ws,
-                        "session.create",
-                        mode="dry-run",
-                        modes=["dry-run", "background", "drive"],
-                        target_app="FixtureApp",
-                    )
-                    await ws.send(jpeg_frame())
-                    await send(ws, "input.text.append", text="open a new Safari tab")
-                    async with asyncio.timeout(15):
-                        while True:
-                            ev = json.loads(await ws.recv())
-                            events.append(ev)
-                            d = ev["data"]
-                            if ev["type"] == "computer.commands":
-                                for c in d["cmds"]:
-                                    await send(
-                                        ws,
-                                        "computer.command.results",
-                                        results=[dict(cmd_id=c["cmd_id"], at=1, ok=True)],
-                                    )
-                            elif ev["type"] == "error":
-                                raise AssertionError(d)
-                            elif ev["type"] == "task.updated" and d.get("state") in ("done", "stopped", "failed"):
-                                break
+            if sys.platform == "win32":
+                from websockets.asyncio.client import connect
+                from websockets.asyncio.server import serve
+
+                async with serve(hub.websocket, "127.0.0.1", 0) as srv:
+                    port = srv.sockets[0].getsockname()[1]
+                    async with connect(f"ws://127.0.0.1:{port}/v1/session") as ws:
+                        await exercise(ws)
+            else:
+                with TemporaryDirectory(dir="/tmp") as tmp:
+                    async with (
+                        unix_serve(hub.websocket, tmp + "/ws"),
+                        unix_connect(tmp + "/ws", uri="ws://localhost/v1/session") as ws,
+                    ):
+                        await exercise(ws)
         finally:
             await chatgpt.close_all()
         return events
 
+    events: list[dict] = []
     events = asyncio.run(run())
     final = [e["data"] for e in events if e["type"] == "task.updated"][-1]
     assert final["state"] == "done", final

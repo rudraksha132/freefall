@@ -370,6 +370,15 @@ pub struct ElementRef {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CopyImage {
+    pub png: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub struct WireCommand {
     pub cmd_id: String,
     pub line: String,
@@ -387,6 +396,9 @@ pub struct WireCommand {
     /// types into a password field only with it (`secure_field` otherwise).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirmed: Option<bool>,
+    /// Only with a `copy X Y W H` line: PNG of the region cut by the brain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<CopyImage>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

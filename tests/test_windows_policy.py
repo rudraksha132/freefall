@@ -372,3 +372,74 @@ def test_windows_cannot_disable_live_hooks(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_run_async", lambda *_: pytest.fail("unexpected live input"))
     assert cli.main(["run", "--live", "--yes-live", "--provider", "ollama:test", "--no-tap"]) == 2
     assert "requires the Esc" in capsys.readouterr().out
+
+
+def test_windows_interpreter_line_detects_msi_bundle(tmp_path):
+    from freefall import cli
+
+    root = tmp_path / "Freefall"
+    (root / "bin").mkdir(parents=True)
+    (root / "bin" / "freefall-windows.exe").write_bytes(b"MZ")
+    py_prefix = root / "brain" / "python"
+    py_prefix.mkdir(parents=True)
+    line = cli.interpreter_line(
+        executable=str(py_prefix / "python.exe"),
+        prefix=str(py_prefix),
+        base_prefix=str(py_prefix),
+    )
+    assert "bundled in Freefall Windows" in line
+
+
+def test_windows_app_status_detects_msi_install(monkeypatch, tmp_path):
+    from freefall import app_status
+
+    pf = tmp_path / "Program Files"
+    exe = pf / "Freefall" / "bin" / "freefall-windows.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"MZ")
+    monkeypatch.setattr(app_status, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("ProgramFiles", str(pf))
+    monkeypatch.delenv("ProgramFiles(x86)", raising=False)
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    app = app_status.installed_app(tmp_path)
+    assert app == pf / "Freefall"
+    lines, fixes = app_status.report(None, app)
+    assert lines == [f"Freefall Windows app at {app}: installed."] and fixes == []
+
+
+def test_windows_codex_names_prefer_exe_cmd_bat_before_bare_name(monkeypatch, tmp_path):
+    from freefall.providers import chatgpt
+
+    monkeypatch.setattr(chatgpt, "sys", SimpleNamespace(platform="win32"))
+    names = chatgpt._codex_names({"PATHEXT": ".COM;.EXE;.BAT;.CMD"})
+    assert names == ["codex.com", "codex.exe", "codex.bat", "codex.cmd", "codex"]
+    monkeypatch.setenv("APPDATA", str(tmp_path / "AppData" / "Roaming"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "AppData" / "Local"))
+    dirs = chatgpt._candidate_dirs(tmp_path)
+    assert str(tmp_path / "AppData" / "Roaming" / "npm") in dirs
+    assert str(tmp_path / "AppData" / "Local" / "Programs" / "codex") in dirs
+
+
+def test_windows_exit_with_app_raises_sigint_not_sigterm(monkeypatch):
+    import io
+    import signal
+    import threading
+    from freefall import cli
+
+    raised = []
+    done = []
+    monkeypatch.setattr(cli, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(signal, "raise_signal", lambda sig: raised.append(sig))
+    monkeypatch.setattr(cli.os, "kill", lambda *a: pytest.fail("SIGTERM TerminateProcess must not be used on win32"))
+
+    class SyncThread:
+        def __init__(self, target, name=None, daemon=False):
+            self.target = target
+
+        def start(self):
+            self.target()
+            done.append(True)
+
+    monkeypatch.setattr(threading, "Thread", SyncThread)
+    cli.exit_with_app(stdin=io.BytesIO(b""))
+    assert done == [True] and raised == [signal.SIGINT]

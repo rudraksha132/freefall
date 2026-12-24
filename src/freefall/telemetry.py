@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 import uuid
 from codecs import BOM_UTF8
@@ -38,6 +39,11 @@ class Telemetry:
             self.path = d / f"{self.session_id}.jsonl"
             fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
+            if sys.platform == "win32":
+                from ._win32 import apply_private_acl
+
+                apply_private_acl(d, is_dir=True)
+                apply_private_acl(self.path, is_dir=False)
 
     def event(self, type_: str, **fields: Any) -> None:
         if not self._fh:

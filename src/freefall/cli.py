@@ -1784,6 +1784,12 @@ def interpreter_line(executable: str | None = None, prefix: str | None = None, b
     p = Path(prefix)
     if p.name == "python" and p.parent.name == "brain" and (p.parent / "manifest.json").exists():
         origin = "bundled in Freefall.app"
+    elif (
+        p.name.lower() == "python"
+        and p.parent.name.lower() == "brain"
+        and ((p.parent.parent / "bin" / "freefall-windows.exe").is_file() or (p.parent.parent / "freefall-brain.cmd").is_file())
+    ):
+        origin = "bundled in Freefall Windows"
     elif prefix != base_prefix:
         origin = f"venv {prefix}"
     elif p.name == "python" and (p.parent / "AppRun").is_file() and (p.parent / "usr/bin/freefall-linux").is_file():
@@ -1808,7 +1814,10 @@ def exit_with_app(stdin=None) -> None:
                 pass
         except (OSError, ValueError):
             pass
-        os.kill(os.getpid(), signal.SIGTERM)
+        if sys.platform == "win32":
+            signal.raise_signal(signal.SIGINT)
+        else:
+            os.kill(os.getpid(), signal.SIGTERM)
 
     threading.Thread(target=watch, name="exit-with-app", daemon=True).start()
 

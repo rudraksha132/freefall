@@ -72,7 +72,15 @@ pub fn messages(events: &[PlannedEvent]) -> Result<Vec<Msg>, String> {
     let mut buttons = 0usize;
     for e in events {
         match e {
-            PlannedEvent::MouseMove { x, y } => at = Some((*x, *y)),
+            PlannedEvent::MouseMove { x, y } => {
+                at = Some((*x, *y));
+                out.push(Msg::Mouse {
+                    msg: 0x0200,
+                    x: *x,
+                    y: *y,
+                    wparam: buttons,
+                });
+            }
             PlannedEvent::MouseDown { button } | PlannedEvent::MouseUp { button } => {
                 let (x, y) = at.ok_or("bad_command: no point for the click")?;
                 let (down, up, mk) = button_msgs(*button);
@@ -181,6 +189,12 @@ mod tests {
             messages(&ev).unwrap(),
             vec![
                 Msg::Mouse {
+                    msg: 0x0200,
+                    x: 120.5,
+                    y: 40.5,
+                    wparam: 0
+                },
+                Msg::Mouse {
                     msg: WM_LBUTTONDOWN,
                     x: 120.5,
                     y: 40.5,
@@ -240,6 +254,12 @@ mod tests {
         assert_eq!(
             messages(&ev).unwrap(),
             vec![
+                Msg::Mouse {
+                    msg: 0x0200,
+                    x: 1.0,
+                    y: 2.0,
+                    wparam: 0
+                },
                 Msg::Wheel {
                     msg: WM_MOUSEWHEEL,
                     x: 1.0,

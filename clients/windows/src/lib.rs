@@ -26,6 +26,7 @@ pub mod brain;
 pub mod frame;
 pub mod hooks;
 pub mod keys;
+pub mod open;
 pub mod uia;
 pub mod winlist;
 
@@ -133,10 +134,17 @@ pub fn explain(error: String) -> String {
 
 #[cfg(windows)]
 fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Result<(), String> {
+    use freefall_client_core::{consent, session::ConfirmHandler};
+
     win::init()?;
     let target = a.private.as_deref().map(win::find_target).transpose()?;
     let backends = win::backends(target, a.mode == freefall_client_core::protocol::Mode::Background)?;
     let monitor = win::monitor::Monitor::start()?;
+    let confirm = (!a.deny_confirm).then(|| {
+        Box::new(|req: &freefall_client_core::protocol::ConfirmRequest| {
+            consent::confirm_terminal(req, &win::flush_console_input)
+        }) as ConfirmHandler
+    });
     let hooks = RunHooks {
         // Unused without --private (full screen binds nothing).
         target: target.unwrap_or(FAKE_TARGET),
@@ -144,7 +152,10 @@ fn real(a: &Args, owner_token: Option<String>, output: impl FnMut(String)) -> Re
         user_events: Box::new(move || monitor.drain()),
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a))),
+        confirm,
+        flush_input: win::flush_console_input,
         owner_token,
+        ..RunHooks::fake()
     };
     runner::run_with_output(CLIENT_NAME, a, backends, hooks, output)
 }
@@ -156,6 +167,7 @@ fn real(a: &Args, owner_token: Option<String>, _: impl FnMut(String)) -> Result<
         user_events: Box::new(Vec::new),
         consent: Some(Gate::terminal(a.yes)),
         owner_token,
+        ..RunHooks::fake()
     };
     Err("the real Windows backends run on Windows only; use --fake here".into())
 }

@@ -208,7 +208,7 @@ pub fn run_real(a: &Args, mut output: impl FnMut(String)) -> Result<(), String> 
         user_events: user_monitor(monitor),
         // What is shared, printed once the user said yes.
         consent: Some(Gate::terminal(a.yes).sharing(disclosure(a, &real.stops))),
-        owner_token: None,
+        ..RunHooks::fake()
     };
     runner::run_with_output(CLIENT_NAME, a, real.backends, hooks, output)
 }

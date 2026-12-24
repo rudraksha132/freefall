@@ -793,16 +793,30 @@ mod tests {
         // Background mode posts the same deltas.
         assert_eq!(
             messages(&planned("scroll 10 10 0 360")).unwrap(),
-            [Msg::Wheel {
-                msg: WM_MOUSEWHEEL,
-                x: 10.5,
-                y: 10.5,
-                delta: -360
-            }]
+            [
+                Msg::Mouse {
+                    msg: 0x0200,
+                    x: 10.5,
+                    y: 10.5,
+                    wparam: 0
+                },
+                Msg::Wheel {
+                    msg: WM_MOUSEWHEEL,
+                    x: 10.5,
+                    y: 10.5,
+                    delta: -360
+                }
+            ]
         );
         assert_eq!(
             messages(&planned("scroll 10 10 80 -120")).unwrap(),
             [
+                Msg::Mouse {
+                    msg: 0x0200,
+                    x: 10.5,
+                    y: 10.5,
+                    wparam: 0
+                },
                 Msg::Wheel {
                     msg: WM_MOUSEWHEEL,
                     x: 10.5,

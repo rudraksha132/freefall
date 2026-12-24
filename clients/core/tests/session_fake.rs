@@ -867,11 +867,57 @@ fn open_is_planned_in_dry_run_and_never_leaves_the_target() {
     let r = command(&mut brain, &mut c, open("Notepad", "background"));
     assert_eq!(r[0]["error"], json!("off_target_app"));
     let r = command(&mut brain, &mut c, open("fixtureapp.exe", "background"));
-    assert_eq!(
-        r[0]["error"],
-        json!("bad_command: this client cannot open apps or folders yet")
-    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"], json!({"via": "shell", "open": "app"}));
+    assert_eq!(*h.opened.borrow(), vec!["fixtureapp.exe".to_string()]);
     assert!(h.posted.borrow().is_empty());
+}
+
+#[test]
+fn copy_validates_png_and_calls_clipboard_backend() {
+    // 1x1 PNG magic header + valid base64
+    let png = [0x89u8, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A];
+    let b64 = "iVBORw0KGgo=";
+    assert_eq!(media::decode_base64(b64).unwrap(), png);
+    let (mut c, mut brain, h) = session(Mode::Background, true);
+    let r = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c1", "line": "copy 0 0 10 10", "frame_seq": 1, "mode": "background", "image": {"png": b64, "width": 10, "height": 10}}]),
+    );
+    assert_eq!(r[0]["ok"], json!(true));
+    assert_eq!(r[0]["observed"], json!({"via": "clipboard", "copied": "picture"}));
+    assert_eq!(*h.copied.borrow(), vec![png.to_vec()]);
+    let bad = command(
+        &mut brain,
+        &mut c,
+        json!([{"cmd_id": "c2", "line": "copy 0 0 10 10", "frame_seq": 1, "mode": "background"}]),
+    );
+    assert_eq!(bad[0]["error"], json!("bad_command: copy came without a picture"));
+}
+
+#[test]
+fn interactive_confirm_handler_answers_confirm_request() {
+    let (mut c, mut brain, _) = session(Mode::Background, true);
+    c.set_confirm_handler(Box::new(|req| req.summary.contains("send")));
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k1", "cmd_id": "c1", "summary": "press return (send)", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k1", "approved": true})
+    );
+    brain.say(
+        "confirm.request",
+        json!({"confirm_id": "k2", "cmd_id": "c2", "summary": "delete file", "countdown_s": 60}),
+    );
+    c.pump(T).unwrap();
+    assert_eq!(
+        brain.expect("confirm.reply"),
+        json!({"confirm_id": "k2", "approved": false})
+    );
 }
 
 #[test]

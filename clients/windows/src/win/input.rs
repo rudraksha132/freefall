@@ -304,6 +304,19 @@ impl Input for WinInput {
     fn let_go(&mut self) -> Result<Vec<String>, String> {
         self.release_with(keys::let_go_records)
     }
+
+    fn open(
+        &mut self,
+        target: &str,
+        mode: Mode,
+        bound: Option<&str>,
+    ) -> Result<freefall_client_core::backend::OpenOutcome, String> {
+        crate::win::open::open(target, mode, bound)
+    }
+
+    fn copy_image(&mut self, png: &[u8]) -> Result<(), String> {
+        crate::win::clipboard::copy_png(png)
+    }
 }
 
 type Records = fn(&Held, keys::VirtualScreen, &dyn Fn(char) -> Option<i16>) -> Vec<keys::Record>;

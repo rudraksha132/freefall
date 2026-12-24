@@ -56,21 +56,40 @@ impl D3d {
     fn new() -> Result<D3d, String> {
         let mut device: Option<ID3D11Device> = None;
         let mut context: Option<ID3D11DeviceContext> = None;
-        // SAFETY: out pointers are valid for the call.
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                None,
-                D3D11_SDK_VERSION,
-                Some(&mut device),
-                None,
-                Some(&mut context),
-            )
+        let mut last_err = None;
+        for driver in [
+            D3D_DRIVER_TYPE_HARDWARE,
+            windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP,
+        ] {
+            // SAFETY: out pointers are valid for the call.
+            let res = unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver,
+                    HMODULE::default(),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    None,
+                    D3D11_SDK_VERSION,
+                    Some(&mut device),
+                    None,
+                    Some(&mut context),
+                )
+            };
+            match res {
+                Ok(()) => {
+                    last_err = None;
+                    break;
+                }
+                Err(e) => {
+                    device = None;
+                    context = None;
+                    last_err = Some(e);
+                }
+            }
         }
-        .map_err(err("D3D11 device"))?;
+        if let Some(e) = last_err {
+            return Err(err("D3D11 device")(e));
+        }
         let device = device.ok_or("capture: no D3D11 device")?;
         let context = context.ok_or("capture: no D3D11 context")?;
         // The frame pools are free-threaded: Windows uses this device from its
@@ -420,8 +439,16 @@ impl Capture for WinCapture {
         let live: Vec<isize> = wanted.iter().map(|(h, _, _)| *h).collect();
         self.streams.retain(|k, _| *k < 0 || live.contains(k));
         let mut images: Vec<(Bgra, [f64; 4], [f64; 4])> = Vec::new();
+        let mut last_err: Option<String> = None;
         for (hwnd, rect, part) in wanted {
-            let img = self.window_image(hwnd)?.clone();
+            let img = match self.window_image(hwnd) {
+                Ok(img) => img.clone(),
+                Err(e) => {
+                    self.streams.remove(&hwnd);
+                    last_err = Some(e);
+                    continue;
+                }
+            };
             // Checked again after the read: a Store frame can be handed to
             // another app between the check above and the capture. Its pixels
             // are dropped, never composited.
@@ -433,7 +460,7 @@ impl Capture for WinCapture {
             images.push((img, rect, part));
         }
         if images.is_empty() {
-            return Err("capture: no window of the target app on screen".into());
+            return Err(last_err.unwrap_or_else(|| "capture: no window of the target app on screen".into()));
         }
         let layers: Vec<Layer> = images
             .iter()

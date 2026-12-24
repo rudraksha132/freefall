@@ -70,7 +70,9 @@ def _privacy(folder: Path) -> tuple[str, str]:
     except OSError:
         return "missing", "not created yet"
     if sys.platform == "win32":
-        return "private", "your user profile's access rules apply"
+        from ._win32 import check_private_acl
+
+        return check_private_acl(folder)
     if info.st_uid != os.getuid():
         return "shared", f"owned by user {info.st_uid}, not you"
     if info.st_mode & 0o077:
