@@ -55,6 +55,12 @@ pub fn command(python: &Path, addr: SocketAddr, token: &str) -> Command {
         // A brain given an owner token serves only the app holding it.
         // The brain reads it once and removes it from its environment.
         .env(owner::TOKEN_ENV, token);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NO_WINDOW: prevent a flashing console window when launched from the GUI app.
+        cmd.creation_flags(0x0800_0000);
+    }
     cmd
 }
 

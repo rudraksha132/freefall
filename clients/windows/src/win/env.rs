@@ -11,7 +11,8 @@ use std::time::Duration;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, CreateFontW, DIB_RGB_COLORS, DeleteDC,
-    DeleteObject, FW_BOLD, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ, SelectObject, SetBkColor, SetTextColor,
+    DeleteObject, FW_BOLD, FW_MEDIUM, FW_NORMAL, FW_SEMIBOLD, GdiFlush, HGDIOBJ, SelectObject, SetBkColor,
+    SetTextColor,
 };
 use windows::Win32::Graphics::Gdi::{DT_CALCRECT, DT_LEFT, DT_NOPREFIX, DT_SINGLELINE, DT_WORDBREAK, DrawTextW};
 use windows::Win32::System::DataExchange::{CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData};
@@ -65,12 +66,10 @@ pub fn is_dark_theme() -> bool {
 }
 
 pub fn get_env(name: &str) -> Option<String> {
-    if let Ok(v) = std::env::var(name)
-        && !v.trim().is_empty()
-    {
+    if let Some(v) = get_user_env_registry(name) {
         return Some(v);
     }
-    get_user_env_registry(name)
+    std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
 
 pub fn get_user_env_registry(name: &str) -> Option<String> {
@@ -339,6 +338,7 @@ pub fn draw_text_alpha(
                 bottom: th,
             };
             DrawTextW(dc, &mut text_w, &mut rc, flags);
+            let _ = GdiFlush();
 
             let src = std::slice::from_raw_parts(bits.cast::<u8>(), (tw as usize) * (th as usize) * 4);
             for row in 0..th {
@@ -422,5 +422,21 @@ pub fn blit_canvas(hdc: windows::Win32::Graphics::Gdi::HDC, canvas: &Canvas) {
             &bmi,
             DIB_RGB_COLORS,
         );
+    }
+}
+
+pub fn app_log_path() -> Option<std::path::PathBuf> {
+    let base = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME"))?;
+    Some(std::path::PathBuf::from(base).join(".freefall").join("windows-app.log"))
+}
+
+pub fn append_log(message: &str) {
+    let Some(path) = app_log_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        use std::io::Write;
+        let _ = writeln!(file, "{message}");
     }
 }

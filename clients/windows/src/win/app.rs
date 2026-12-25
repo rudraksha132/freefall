@@ -43,12 +43,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HTCAPTION, ICONINFO, IDC_ARROW,
     IDC_HAND, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MF_CHECKED, MF_SEPARATOR,
     MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN,
-    SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SendMessageW, SetForegroundWindow, SetTimer,
-    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
-    TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP,
-    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
+    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN,
+    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER,
+    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
+    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -61,8 +62,8 @@ use crate::companion::{
 use crate::gui_config::{self, GuiConfig};
 use crate::win;
 use crate::win::env::{
-    blit_canvas, copy_text_to_clipboard, draw_text_alpha, font_weight, get_env, is_dark_theme, list_running_app_names,
-    make_font, measure_text, set_user_env, wide,
+    app_log_path, append_log, blit_canvas, copy_text_to_clipboard, draw_text_alpha, font_weight, get_env,
+    is_dark_theme, list_running_app_names, make_font, measure_text, set_user_env, wide,
 };
 use crate::win::overlay::{CompanionOverlay, OverlayAction};
 
@@ -174,12 +175,17 @@ struct SettingsControls {
     scope_combo: HWND,
     overlay_check: HWND,
     scope_items: Vec<Option<String>>,
+    font: HGDIOBJ,
 }
 
 struct AppState {
     hwnd: HWND,
     edit_hwnd: HWND,
+    edit_font: HGDIOBJ,
     edit_brush: HBRUSH,
+    surface_brush: HBRUSH,
+    last_edit_rect: (i32, i32, i32, i32),
+    last_popover_paint: Instant,
     tray_icon: HICON,
     show_msg: u32,
     start: Instant,
@@ -216,7 +222,36 @@ fn elapsed_now(start: Instant) -> f64 {
     start.elapsed().as_secs_f64()
 }
 
+fn report_fatal_dialog(title: &str, message: &str) {
+    let log_note = app_log_path()
+        .map(|p| format!("\n\nDetails saved to: {}", p.display()))
+        .unwrap_or_default();
+    append_log(&format!("[{title}] {message}"));
+    let body = wide(&format!("{message}{log_note}"));
+    let caption = wide(title);
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(body.as_ptr()),
+            PCWSTR(caption.as_ptr()),
+            MB_OK | MB_ICONERROR,
+        );
+    }
+}
+
 pub fn run_gui() -> Result<(), String> {
+    std::panic::set_hook(Box::new(|info| {
+        let msg = format!("Freefall encountered an unexpected error:\n{info}");
+        report_fatal_dialog("Freefall error", &msg);
+    }));
+    let res = run_gui_inner();
+    if let Err(ref e) = res {
+        report_fatal_dialog("Freefall could not start", e);
+    }
+    res
+}
+
+fn run_gui_inner() -> Result<(), String> {
     win::init()?;
 
     // Hide console window if launched standalone (double-click in Explorer); keep shell intact when run from PowerShell.
@@ -226,18 +261,23 @@ pub fn run_gui() -> Result<(), String> {
             let _ = FreeConsole();
         }
     }
+    append_log("starting Freefall desktop app");
 
     let show_msg = unsafe { RegisterWindowMessageW(w!("FreefallShowPopoverWindow")) };
-    let mutex = unsafe { CreateMutexW(None, false, w!("Local\\FreefallWindowsDesktopApp")) };
-    if let Ok(h) = mutex
+    let _mutex = unsafe { CreateMutexW(None, false, w!("Local\\FreefallWindowsDesktopApp")) };
+    if let Ok(h) = &_mutex
         && unsafe { windows::Win32::Foundation::GetLastError() } == windows::Win32::Foundation::ERROR_ALREADY_EXISTS
     {
         unsafe {
-            let _ = windows::Win32::Foundation::CloseHandle(h);
+            let _ = windows::Win32::Foundation::CloseHandle(*h);
             let _ = PostMessageW(Some(HWND(0xFFFF as *mut _)), show_msg, WPARAM(0), LPARAM(0));
         }
         return Ok(());
     }
+
+    let dark = is_dark_theme();
+    let palette = Palette::for_theme(dark);
+    let surface_brush = unsafe { CreateSolidBrush(COLORREF(palette.surface.to_colorref())) };
 
     let hinst = unsafe { GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW: {e}"))? };
     let cls = w!("FreefallPopoverWindow");
@@ -245,6 +285,7 @@ pub fn run_gui() -> Result<(), String> {
         lpfnWndProc: Some(app_wndproc),
         hInstance: hinst.into(),
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
+        hbrBackground: surface_brush,
         lpszClassName: cls,
         ..Default::default()
     };
@@ -252,15 +293,12 @@ pub fn run_gui() -> Result<(), String> {
         let _ = RegisterClassW(&wc);
     }
 
-    let dark = is_dark_theme();
-    let palette = Palette::for_theme(dark);
-
     let hwnd = unsafe {
         CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             cls,
             w!("Freefall"),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             100,
             100,
             POPOVER_W as i32,
@@ -310,6 +348,12 @@ pub fn run_gui() -> Result<(), String> {
     }
 
     // Native borderless EDIT box for input (copy/paste, IME, selection, placeholder).
+    let init_edit_rect = (
+        (26.0 * scale) as i32,
+        (76.0 * scale) as i32,
+        ((POPOVER_W - 80.0) * scale) as i32,
+        (22.0 * scale) as i32,
+    );
     let edit_hwnd = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -319,10 +363,10 @@ pub fn run_gui() -> Result<(), String> {
                 | WS_VISIBLE
                 | WS_TABSTOP
                 | windows::Win32::UI::WindowsAndMessaging::WINDOW_STYLE(ES_AUTOHSCROLL as u32),
-            (26.0 * scale) as i32,
-            (92.0 * scale) as i32,
-            (284.0 * scale) as i32,
-            (24.0 * scale) as i32,
+            init_edit_rect.0,
+            init_edit_rect.1,
+            init_edit_rect.2,
+            init_edit_rect.3,
             Some(hwnd),
             Some(windows::Win32::UI::WindowsAndMessaging::HMENU(ID_EDIT_ASK as *mut _)),
             Some(hinst.into()),
@@ -331,13 +375,13 @@ pub fn run_gui() -> Result<(), String> {
         .map_err(|e| format!("edit box: {e}"))?
     };
 
-    let font = make_font((14.0 * scale).round() as i32, font_weight("normal"), "Segoe UI");
+    let edit_font = make_font((14.0 * scale).round() as i32, font_weight("normal"), "Segoe UI");
     let cue = wide("Ask Freefall to do something");
     unsafe {
         SendMessageW(
             edit_hwnd,
             windows::Win32::UI::WindowsAndMessaging::WM_SETFONT,
-            Some(WPARAM(font.0 as usize)),
+            Some(WPARAM(edit_font.0 as usize)),
             Some(LPARAM(1)),
         );
         SendMessageW(
@@ -388,7 +432,11 @@ pub fn run_gui() -> Result<(), String> {
         *cell.borrow_mut() = Some(AppState {
             hwnd,
             edit_hwnd,
+            edit_font,
             edit_brush,
+            surface_brush,
+            last_edit_rect: init_edit_rect,
+            last_popover_paint: Instant::now(),
             tray_icon,
             show_msg,
             start: Instant::now(),
@@ -436,9 +484,17 @@ pub fn run_gui() -> Result<(), String> {
             cancel_confirm_slot(&st.confirm_slot);
             let _ = st.worker_tx.send(WorkerCmd::Shutdown);
             remove_tray_icon(st.hwnd);
+            if let Some(sc) = st.settings.take() {
+                unsafe {
+                    let _ = DestroyWindow(sc.hwnd);
+                    let _ = DeleteObject(sc.font);
+                }
+            }
             unsafe {
                 let _ = DestroyIcon(st.tray_icon);
+                let _ = DeleteObject(st.edit_font);
                 let _ = DeleteObject(HGDIOBJ(st.edit_brush.0));
+                let _ = DeleteObject(HGDIOBJ(st.surface_brush.0));
             }
             st.worker_thread.take()
         } else {
@@ -507,13 +563,14 @@ fn remove_tray_icon(hwnd: HWND) {
     }
 }
 
-fn paint_popover(st: &mut AppState) {
+fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     let mut rc = RECT::default();
     let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClientRect(st.hwnd, &mut rc) };
     let w = (rc.right - rc.left).max(1) as u32;
     let h = (rc.bottom - rc.top).max(1) as u32;
     let s = st.dpi_scale;
     let p = st.palette;
+    let sc = |v: f64| (v * s).round() as i32;
 
     let mut canvas = Canvas::new(w, h);
     canvas.clear(p.surface);
@@ -546,10 +603,10 @@ fn paint_popover(st: &mut AppState) {
         &mut canvas,
         "Freefall",
         (pad + 24.0 * s) as i32,
-        (13.0 * s) as i32,
-        120,
-        24,
-        (14.5 * s) as i32,
+        sc(13.0),
+        sc(120.0),
+        sc(24.0),
+        sc(14.5),
         font_weight("semibold"),
         p.ink,
         false,
@@ -563,7 +620,7 @@ fn paint_popover(st: &mut AppState) {
             other => (other.word(), other.dot_color(&p)),
         },
     };
-    let (slw, slh) = measure_text(status_label, 120, (11.5 * s) as i32, font_weight("medium"), false);
+    let (slw, slh) = measure_text(status_label, sc(140.0), sc(11.5), font_weight("medium"), false);
     let hide_x = w as f64 - pad - 24.0 * s;
     let gear_x = hide_x - 28.0 * s;
     let status_right = gear_x - 10.0 * s;
@@ -575,7 +632,7 @@ fn paint_popover(st: &mut AppState) {
         (22.0 * s - slh as f64 * 0.5) as i32,
         slw + 4,
         slh + 4,
-        (11.5 * s) as i32,
+        sc(11.5),
         font_weight("medium"),
         p.ink2,
         false,
@@ -600,7 +657,7 @@ fn paint_popover(st: &mut AppState) {
             (y + 6.0 * s) as i32,
             (inner_w - 64.0 * s) as i32,
             (bh - 10.0 * s) as i32,
-            (11.0 * s) as i32,
+            sc(11.0),
             font_weight("normal"),
             p.ink2,
             true,
@@ -611,9 +668,9 @@ fn paint_popover(st: &mut AppState) {
             "Retry",
             rbx as i32,
             (y + 11.0 * s) as i32,
-            44,
-            20,
-            (11.5 * s) as i32,
+            sc(46.0),
+            sc(20.0),
+            sc(11.5),
             font_weight("semibold"),
             p.canopy,
             false,
@@ -630,22 +687,23 @@ fn paint_popover(st: &mut AppState) {
             (pad + 10.0 * s) as i32,
             (y + 10.0 * s) as i32,
             (inner_w - 92.0 * s) as i32,
-            20,
-            (11.5 * s) as i32,
+            sc(20.0),
+            sc(11.5),
             font_weight("medium"),
             p.ink,
             false,
         );
         let abx = pad + inner_w - 78.0 * s;
         canvas.fill_round_rect(abx, y + 6.0 * s, 72.0 * s, 22.0 * s, 6.0 * s, p.canopy);
+        let (akw, akh) = measure_text("Add Key", sc(72.0), sc(11.0), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Add Key",
-            (abx + 12.0 * s) as i32,
-            (y + 9.5 * s) as i32,
-            60,
-            18,
-            (11.0 * s) as i32,
+            (abx + (72.0 * s - akw as f64) * 0.5) as i32,
+            (y + 6.0 * s + (22.0 * s - akh as f64) * 0.5) as i32,
+            akw + 4,
+            akh + 4,
+            sc(11.0),
             font_weight("semibold"),
             Color::rgba(255, 255, 255, 255),
             false,
@@ -664,9 +722,9 @@ fn paint_popover(st: &mut AppState) {
             &line,
             (pad + 12.0 * s) as i32,
             y as i32,
-            inner_w as i32,
-            20,
-            (11.5 * s) as i32,
+            (inner_w - 14.0 * s) as i32,
+            sc(20.0),
+            sc(11.5),
             font_weight("normal"),
             p.ink2,
             false,
@@ -674,7 +732,7 @@ fn paint_popover(st: &mut AppState) {
         y += 22.0 * s;
     }
 
-    // ---------------- Ask input box + native EDIT placement + Send/Stop circle button
+    // ---------------- Ask input box + native EDIT target rect (moved outside WM_PAINT!) + Send/Stop button
     let field_h = 40.0 * s;
     canvas.fill_round_rect(pad, y, inner_w, field_h, 9.0 * s, p.surface_sunken);
     canvas.stroke_round_rect(pad, y, inner_w, field_h, 9.0 * s, 1.2, p.canopy.with_alpha(150));
@@ -716,17 +774,12 @@ fn paint_popover(st: &mut AppState) {
     }
     hits.send_btn = Some(rect_f(send_cx - 15.0 * s, send_cy - 15.0 * s, 30.0 * s, 30.0 * s));
 
-    unsafe {
-        let _ = SetWindowPos(
-            st.edit_hwnd,
-            None,
-            (pad + 12.0 * s) as i32,
-            (y + 10.0 * s) as i32,
-            (inner_w - 52.0 * s) as i32,
-            (22.0 * s) as i32,
-            SWP_NOACTIVATE,
-        );
-    }
+    let edit_rect = (
+        (pad + 12.0 * s) as i32,
+        (y + 10.0 * s) as i32,
+        (inner_w - 52.0 * s).max(40.0) as i32,
+        (22.0 * s).max(16.0) as i32,
+    );
     y += field_h + 10.0 * s;
 
     // ---------------- Mode segmented control
@@ -769,7 +822,7 @@ fn paint_popover(st: &mut AppState) {
         let (lw, lh) = measure_text(
             label,
             seg_w as i32,
-            (12.0 * s) as i32,
+            sc(12.0),
             font_weight(if selected { "semibold" } else { "medium" }),
             false,
         );
@@ -780,7 +833,7 @@ fn paint_popover(st: &mut AppState) {
             (y + (seg_h - lh as f64) * 0.5) as i32,
             lw + 4,
             lh + 4,
-            (12.0 * s) as i32,
+            sc(12.0),
             font_weight(if selected { "semibold" } else { "medium" }),
             tc,
             false,
@@ -801,8 +854,8 @@ fn paint_popover(st: &mut AppState) {
         pad as i32,
         y as i32,
         inner_w as i32,
-        24,
-        (11.0 * s) as i32,
+        sc(26.0),
+        sc(11.0),
         font_weight("normal"),
         p.ink2,
         true,
@@ -828,7 +881,7 @@ fn paint_popover(st: &mut AppState) {
         canvas.stroke_circle(pad + 20.0 * s, y + 26.0 * s, 11.0 * s, 2.4 * s, p.hairline_strong);
         canvas.stroke_arc(pad + 20.0 * s, y + 26.0 * s, 11.0 * s, 2.4 * s, frac, p.hold);
         let ss = secs.to_string();
-        let (nw, nh) = measure_text(&ss, 30, (10.5 * s) as i32, font_weight("bold"), false);
+        let (nw, nh) = measure_text(&ss, sc(30.0), sc(10.5), font_weight("bold"), false);
         draw_text_alpha(
             &mut canvas,
             &ss,
@@ -836,7 +889,7 @@ fn paint_popover(st: &mut AppState) {
             (y + 26.0 * s - nh as f64 * 0.5) as i32,
             nw + 4,
             nh + 4,
-            (10.5 * s) as i32,
+            sc(10.5),
             font_weight("bold"),
             p.ink,
             false,
@@ -847,8 +900,8 @@ fn paint_popover(st: &mut AppState) {
             (pad + 40.0 * s) as i32,
             (y + 12.0 * s) as i32,
             (inner_w - 50.0 * s) as i32,
-            (34.0 * s) as i32,
-            (12.0 * s) as i32,
+            sc(34.0),
+            sc(12.0),
             font_weight("semibold"),
             p.ink,
             true,
@@ -858,40 +911,43 @@ fn paint_popover(st: &mut AppState) {
         let bh = 26.0 * s;
         let by = y + ch - bh - 10.0 * s;
         canvas.fill_round_rect(pad + 12.0 * s, by, bw, bh, 6.0 * s, p.ink);
+        let (cw, cth) = measure_text("Cancel", sc(72.0), sc(11.5), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Cancel",
-            (pad + 28.0 * s) as i32,
-            (by + 5.5 * s) as i32,
-            60,
-            18,
-            (11.5 * s) as i32,
+            (pad + 12.0 * s + (bw - cw as f64) * 0.5) as i32,
+            (by + (bh - cth as f64) * 0.5) as i32,
+            cw + 4,
+            cth + 4,
+            sc(11.5),
             font_weight("semibold"),
             p.surface,
             false,
         );
-        canvas.fill_round_rect(pad + 12.0 * s + bw + 8.0 * s, by, bw, bh, 6.0 * s, p.canopy);
+        let apx = pad + 12.0 * s + bw + 8.0 * s;
+        canvas.fill_round_rect(apx, by, bw, bh, 6.0 * s, p.canopy);
+        let (aw, ath) = measure_text("Approve", sc(72.0), sc(11.5), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Approve",
-            (pad + 24.0 * s + bw + 8.0 * s) as i32,
-            (by + 5.5 * s) as i32,
-            60,
-            18,
-            (11.5 * s) as i32,
+            (apx + (bw - aw as f64) * 0.5) as i32,
+            (by + (bh - ath as f64) * 0.5) as i32,
+            aw + 4,
+            ath + 4,
+            sc(11.5),
             font_weight("semibold"),
             Color::rgba(255, 255, 255, 255),
             false,
         );
         hits.confirm_cancel = Some(rect_f(pad + 12.0 * s, by, bw, bh));
-        hits.confirm_now = Some(rect_f(pad + 12.0 * s + bw + 8.0 * s, by, bw, bh));
+        hits.confirm_now = Some(rect_f(apx, by, bw, bh));
         y += ch + 10.0 * s;
     }
 
     // ---------------- Answer / Problem Card
     if let Some(ans) = &st.answer {
         let max_tw = (inner_w - 20.0 * s) as i32;
-        let (_, th) = measure_text(ans, max_tw, (12.5 * s) as i32, font_weight("normal"), true);
+        let (_, th) = measure_text(ans, max_tw, sc(12.5), font_weight("normal"), true);
         let text_h = (th as f64).min(88.0 * s);
         let ch = 26.0 * s + text_h + 36.0 * s;
         if y + ch < body_bottom + 40.0 * s {
@@ -909,9 +965,9 @@ fn paint_popover(st: &mut AppState) {
                 heading,
                 (pad + 10.0 * s) as i32,
                 (y + 8.0 * s) as i32,
-                160,
-                16,
-                (10.0 * s) as i32,
+                sc(160.0),
+                sc(16.0),
+                sc(10.0),
                 font_weight("semibold"),
                 p.ink3,
                 false,
@@ -919,11 +975,11 @@ fn paint_popover(st: &mut AppState) {
             draw_text_alpha(
                 &mut canvas,
                 "Dismiss",
-                (pad + inner_w - 52.0 * s) as i32,
+                (pad + inner_w - 54.0 * s) as i32,
                 (y + 7.0 * s) as i32,
-                48,
-                18,
-                (11.0 * s) as i32,
+                sc(52.0),
+                sc(18.0),
+                sc(11.0),
                 font_weight("medium"),
                 p.ink2,
                 false,
@@ -937,7 +993,7 @@ fn paint_popover(st: &mut AppState) {
                 (y + 24.0 * s) as i32,
                 max_tw,
                 text_h as i32 + 4,
-                (12.5 * s) as i32,
+                sc(12.5),
                 font_weight("normal"),
                 p.ink,
                 true,
@@ -947,14 +1003,15 @@ fn paint_popover(st: &mut AppState) {
             let bh = 22.0 * s;
             canvas.fill_round_rect(pad + 10.0 * s, by, 52.0 * s, bh, 5.0 * s, p.surface);
             canvas.stroke_round_rect(pad + 10.0 * s, by, 52.0 * s, bh, 5.0 * s, 0.8, p.hairline_strong);
+            let (cpw, cph) = measure_text("Copy", sc(52.0), sc(11.0), font_weight("medium"), false);
             draw_text_alpha(
                 &mut canvas,
                 "Copy",
-                (pad + 22.0 * s) as i32,
-                (by + 3.5 * s) as i32,
-                40,
-                16,
-                (11.0 * s) as i32,
+                (pad + 10.0 * s + (52.0 * s - cpw as f64) * 0.5) as i32,
+                (by + (bh - cph as f64) * 0.5) as i32,
+                cpw + 4,
+                cph + 4,
+                sc(11.0),
                 font_weight("medium"),
                 p.ink,
                 false,
@@ -964,14 +1021,15 @@ fn paint_popover(st: &mut AppState) {
             if !st.answer_is_problem {
                 canvas.fill_round_rect(pad + 68.0 * s, by, 54.0 * s, bh, 5.0 * s, p.surface);
                 canvas.stroke_round_rect(pad + 68.0 * s, by, 54.0 * s, bh, 5.0 * s, 0.8, p.hairline_strong);
+                let (inw, inh) = measure_text("Insert", sc(54.0), sc(11.0), font_weight("medium"), false);
                 draw_text_alpha(
                     &mut canvas,
                     "Insert",
-                    (pad + 80.0 * s) as i32,
-                    (by + 3.5 * s) as i32,
-                    44,
-                    16,
-                    (11.0 * s) as i32,
+                    (pad + 68.0 * s + (54.0 * s - inw as f64) * 0.5) as i32,
+                    (by + (bh - inh as f64) * 0.5) as i32,
+                    inw + 4,
+                    inh + 4,
+                    sc(11.0),
                     font_weight("medium"),
                     p.ink,
                     false,
@@ -984,9 +1042,9 @@ fn paint_popover(st: &mut AppState) {
                     note,
                     (pad + 132.0 * s) as i32,
                     (by + 4.0 * s) as i32,
-                    120,
-                    16,
-                    (10.5 * s) as i32,
+                    sc(120.0),
+                    sc(18.0),
+                    sc(10.5),
                     font_weight("normal"),
                     p.landed,
                     false,
@@ -1009,9 +1067,9 @@ fn paint_popover(st: &mut AppState) {
             "NOW",
             (pad + 10.0 * s) as i32,
             (y + 8.0 * s) as i32,
-            50,
-            16,
-            (10.0 * s) as i32,
+            sc(50.0),
+            sc(18.0),
+            sc(10.0),
             font_weight("semibold"),
             p.canopy,
             false,
@@ -1022,9 +1080,9 @@ fn paint_popover(st: &mut AppState) {
             &el_str,
             (pad + inner_w - 102.0 * s) as i32,
             (y + 8.0 * s) as i32,
-            44,
-            16,
-            (11.0 * s) as i32,
+            sc(44.0),
+            sc(18.0),
+            sc(11.0),
             font_weight("medium"),
             p.ink2,
             false,
@@ -1039,9 +1097,9 @@ fn paint_popover(st: &mut AppState) {
             "Stop",
             (sbx + 19.0 * s) as i32,
             (y + 8.5 * s) as i32,
-            30,
-            16,
-            (10.5 * s) as i32,
+            sc(30.0),
+            sc(18.0),
+            sc(10.5),
             font_weight("semibold"),
             p.ink,
             false,
@@ -1054,8 +1112,8 @@ fn paint_popover(st: &mut AppState) {
             (pad + 42.0 * s) as i32,
             (y + 7.5 * s) as i32,
             (inner_w - 150.0 * s) as i32,
-            18,
-            (12.0 * s) as i32,
+            sc(20.0),
+            sc(12.0),
             font_weight("semibold"),
             p.ink,
             false,
@@ -1071,8 +1129,8 @@ fn paint_popover(st: &mut AppState) {
                 (pad + 30.0 * s) as i32,
                 (sy + 1.0 * s) as i32,
                 (inner_w - 40.0 * s) as i32,
-                18,
-                (11.5 * s) as i32,
+                sc(20.0),
+                sc(11.5),
                 font_weight("normal"),
                 p.ink2,
                 false,
@@ -1121,8 +1179,8 @@ fn paint_popover(st: &mut AppState) {
                     (pad + 30.0 * s) as i32,
                     (sy + 1.0 * s) as i32,
                     (inner_w - 40.0 * s) as i32,
-                    18,
-                    (11.5 * s) as i32,
+                    sc(20.0),
+                    sc(11.5),
                     font_weight("normal"),
                     if step.status == StepStatus::Failed {
                         p.cutaway
@@ -1143,9 +1201,9 @@ fn paint_popover(st: &mut AppState) {
         "RECENT",
         pad as i32,
         y as i32,
-        80,
-        16,
-        (10.0 * s) as i32,
+        sc(80.0),
+        sc(18.0),
+        sc(10.0),
         font_weight("semibold"),
         p.ink3,
         false,
@@ -1158,8 +1216,8 @@ fn paint_popover(st: &mut AppState) {
             pad as i32,
             (y + 4.0 * s) as i32,
             inner_w as i32,
-            30,
-            (11.5 * s) as i32,
+            sc(36.0),
+            sc(11.5),
             font_weight("normal"),
             p.ink2,
             true,
@@ -1168,8 +1226,8 @@ fn paint_popover(st: &mut AppState) {
         let mut ry = y - st.scroll_y as f64;
         for item in &st.cfg.recent {
             let rh = 42.0 * s;
-            if ry + rh >= y && ry < body_bottom {
-                let row_r = rect_f(pad, ry.max(y), inner_w, rh - 4.0 * s);
+            if ry >= y - 1.0 && ry + rh <= body_bottom + 4.0 {
+                let row_r = rect_f(pad, ry, inner_w, rh - 4.0 * s);
                 canvas.fill_round_rect(pad, ry, inner_w, rh - 4.0 * s, 8.0 * s, p.surface_sunken);
                 let dot = if item.landed { p.landed } else { p.cutaway };
                 canvas.fill_circle(pad + 12.0 * s, ry + 13.0 * s, 3.6 * s, dot);
@@ -1178,9 +1236,9 @@ fn paint_popover(st: &mut AppState) {
                     &item.title,
                     (pad + 22.0 * s) as i32,
                     (ry + 5.0 * s) as i32,
-                    (inner_w - 76.0 * s) as i32,
-                    18,
-                    (12.0 * s) as i32,
+                    (inner_w - 86.0 * s) as i32,
+                    sc(18.0),
+                    sc(12.0),
                     font_weight("medium"),
                     p.ink,
                     false,
@@ -1189,11 +1247,11 @@ fn paint_popover(st: &mut AppState) {
                 draw_text_alpha(
                     &mut canvas,
                     &meta,
-                    (pad + inner_w - 58.0 * s) as i32,
+                    (pad + inner_w - 64.0 * s) as i32,
                     (ry + 6.0 * s) as i32,
-                    54,
-                    16,
-                    (10.0 * s) as i32,
+                    sc(60.0),
+                    sc(16.0),
+                    sc(10.0),
                     font_weight("normal"),
                     p.ink3,
                     false,
@@ -1205,8 +1263,8 @@ fn paint_popover(st: &mut AppState) {
                         (pad + 22.0 * s) as i32,
                         (ry + 21.0 * s) as i32,
                         (inner_w - 32.0 * s) as i32,
-                        16,
-                        (10.5 * s) as i32,
+                        sc(16.0),
+                        sc(10.5),
                         font_weight("normal"),
                         p.ink2,
                         false,
@@ -1227,9 +1285,9 @@ fn paint_popover(st: &mut AppState) {
         "Clear",
         pad as i32,
         fy as i32,
-        46,
-        18,
-        (11.5 * s) as i32,
+        sc(46.0),
+        sc(20.0),
+        sc(11.5),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1239,9 +1297,9 @@ fn paint_popover(st: &mut AppState) {
         "Settings",
         (pad + 48.0 * s) as i32,
         fy as i32,
-        60,
-        18,
-        (11.5 * s) as i32,
+        sc(60.0),
+        sc(20.0),
+        sc(11.5),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1251,9 +1309,9 @@ fn paint_popover(st: &mut AppState) {
         "Restart Brain",
         (pad + 114.0 * s) as i32,
         fy as i32,
-        92,
-        18,
-        (11.5 * s) as i32,
+        sc(96.0),
+        sc(20.0),
+        sc(11.5),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1263,9 +1321,9 @@ fn paint_popover(st: &mut AppState) {
         "Quit",
         (w as f64 - pad - 30.0 * s) as i32,
         fy as i32,
-        34,
-        18,
-        (11.5 * s) as i32,
+        sc(36.0),
+        sc(20.0),
+        sc(11.5),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1273,7 +1331,7 @@ fn paint_popover(st: &mut AppState) {
 
     hits.footer_clear = Some(rect_f(pad - 2.0, body_bottom + 4.0, 44.0 * s, 28.0 * s));
     hits.footer_settings = Some(rect_f(pad + 46.0 * s, body_bottom + 4.0, 62.0 * s, 28.0 * s));
-    hits.footer_restart = Some(rect_f(pad + 112.0 * s, body_bottom + 4.0, 92.0 * s, 28.0 * s));
+    hits.footer_restart = Some(rect_f(pad + 112.0 * s, body_bottom + 4.0, 96.0 * s, 28.0 * s));
     hits.footer_quit = Some(rect_f(w as f64 - pad - 34.0 * s, body_bottom + 4.0, 38.0 * s, 28.0 * s));
 
     st.hits = hits;
@@ -1284,6 +1342,7 @@ fn paint_popover(st: &mut AppState) {
     unsafe {
         let _ = EndPaint(st.hwnd, &ps);
     }
+    edit_rect
 }
 
 fn rect_f(x: f64, y: f64, w: f64, h: f64) -> RECT {
@@ -1455,11 +1514,7 @@ fn run_deferred_ui(hwnd: HWND, deferred: Option<UiDeferred>) {
             }
         }
         UiDeferred::OpenSettings => {
-            APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
-                    open_settings_window(st);
-                }
-            });
+            open_settings_window();
         }
         UiDeferred::ShowPopover(visible) => unsafe {
             if visible {
@@ -1472,14 +1527,35 @@ fn run_deferred_ui(hwnd: HWND, deferred: Option<UiDeferred>) {
     }
 }
 
-fn open_settings_window(st: &mut AppState) {
-    if let Some(existing) = &st.settings {
-        unsafe {
-            let _ = ShowWindow(existing.hwnd, SW_SHOW);
-            let _ = SetForegroundWindow(existing.hwnd);
+fn open_settings_window() {
+    let snapshot = APP_CTX.with(|c| {
+        let guard = c.try_borrow().ok()?;
+        let st = guard.as_ref()?;
+        if let Some(existing) = &st.settings {
+            return Some(Err(existing.hwnd));
         }
-        return;
-    }
+        Some(Ok((
+            st.hwnd,
+            st.dpi_scale,
+            st.surface_brush,
+            st.cfg.provider.clone(),
+            st.cfg.env_key_for_provider().unwrap_or("OPENROUTER_API_KEY"),
+            st.cfg.private_app.clone(),
+            st.cfg.show_overlay,
+        )))
+    });
+    let (owner, s, surface_brush, provider, key_name, private_app, show_overlay) = match snapshot {
+        Some(Err(existing_hwnd)) => {
+            unsafe {
+                let _ = ShowWindow(existing_hwnd, SW_SHOW);
+                let _ = SetForegroundWindow(existing_hwnd);
+            }
+            return;
+        }
+        Some(Ok(v)) => v,
+        None => return,
+    };
+
     let hinst = match unsafe { GetModuleHandleW(None) } {
         Ok(h) => h,
         Err(_) => return,
@@ -1489,7 +1565,7 @@ fn open_settings_window(st: &mut AppState) {
         lpfnWndProc: Some(settings_wndproc),
         hInstance: hinst.into(),
         hCursor: unsafe { LoadCursorW(None, IDC_ARROW).unwrap_or_default() },
-        hbrBackground: unsafe { CreateSolidBrush(COLORREF(st.palette.surface.to_colorref())) },
+        hbrBackground: surface_brush,
         lpszClassName: cls,
         ..Default::default()
     };
@@ -1497,7 +1573,6 @@ fn open_settings_window(st: &mut AppState) {
         let _ = RegisterClassW(&wc);
     }
 
-    let s = st.dpi_scale;
     let dw = (420.0 * s) as i32;
     let dh = (330.0 * s) as i32;
     let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
@@ -1512,7 +1587,7 @@ fn open_settings_window(st: &mut AppState) {
             (sh - dh) / 2,
             dw,
             dh,
-            Some(st.hwnd),
+            Some(owner),
             None,
             Some(hinst.into()),
             None,
@@ -1557,7 +1632,7 @@ fn open_settings_window(st: &mut AppState) {
         "Model / Provider (e.g. openrouter:anthropic/claude-haiku-5.5, fake:demo):",
         16.0,
     );
-    let prov_w = wide(&st.cfg.provider);
+    let prov_w = wide(&provider);
     let provider_edit = unsafe {
         CreateWindowExW(
             Default::default(),
@@ -1582,7 +1657,6 @@ fn open_settings_window(st: &mut AppState) {
         .unwrap_or_default()
     };
 
-    let key_name = st.cfg.env_key_for_provider().unwrap_or("OPENROUTER_API_KEY");
     add_label(&format!("API Key ({key_name} — saved in Windows User Env):"), 76.0);
     let existing_key = get_env(key_name).unwrap_or_default();
     let key_w = wide(&existing_key);
@@ -1652,12 +1726,7 @@ fn open_settings_window(st: &mut AppState) {
                 Some(LPARAM(lw.as_ptr() as isize)),
             );
         }
-        if st
-            .cfg
-            .private_app
-            .as_deref()
-            .is_some_and(|p| p.eq_ignore_ascii_case(&app))
-        {
+        if private_app.as_deref().is_some_and(|p| p.eq_ignore_ascii_case(&app)) {
             selected_idx = scope_items.len();
         }
         scope_items.push(Some(app));
@@ -1690,7 +1759,7 @@ fn open_settings_window(st: &mut AppState) {
         SendMessageW(
             overlay_check,
             BM_SETCHECK,
-            Some(WPARAM(if st.cfg.show_overlay { 1 } else { 0 })),
+            Some(WPARAM(if show_overlay { 1 } else { 0 })),
             Some(LPARAM(0)),
         );
     }
@@ -1754,13 +1823,25 @@ fn open_settings_window(st: &mut AppState) {
         }
     }
 
-    st.settings = Some(SettingsControls {
-        hwnd,
-        provider_edit,
-        key_edit,
-        scope_combo,
-        overlay_check,
-        scope_items,
+    APP_CTX.with(|c| {
+        if let Ok(mut guard) = c.try_borrow_mut()
+            && let Some(st) = guard.as_mut()
+        {
+            st.settings = Some(SettingsControls {
+                hwnd,
+                provider_edit,
+                key_edit,
+                scope_combo,
+                overlay_check,
+                scope_items,
+                font,
+            });
+        } else {
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+                let _ = DeleteObject(font);
+            }
+        }
     });
 }
 
@@ -1977,10 +2058,17 @@ unsafe extern "system" fn edit_subclass_proc(hwnd: HWND, msg: u32, wparam: WPARA
 }
 
 unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    let show_msg = APP_CTX.with(|c| c.borrow().as_ref().map(|s| s.show_msg).unwrap_or(0));
+    let show_msg = APP_CTX.with(|c| {
+        c.try_borrow()
+            .ok()
+            .and_then(|g| g.as_ref().map(|s| s.show_msg))
+            .unwrap_or(0)
+    });
     if show_msg != 0 && msg == show_msg {
         APP_CTX.with(|c| {
-            if let Some(st) = c.borrow_mut().as_mut() {
+            if let Ok(mut guard) = c.try_borrow_mut()
+                && let Some(st) = guard.as_mut()
+            {
                 st.popover_visible = true;
             }
         });
@@ -1990,16 +2078,35 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 
     match msg {
         WM_PAINT => {
-            APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
-                    paint_popover(st);
+            let move_edit = APP_CTX.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
+                    let rect = paint_popover(st);
+                    if rect != st.last_edit_rect {
+                        st.last_edit_rect = rect;
+                        return Some((st.edit_hwnd, rect));
+                    }
+                    return None;
                 }
+                // Always validate the paint region even if re-entered.
+                let mut ps = PAINTSTRUCT::default();
+                let _ = unsafe { BeginPaint(hwnd, &mut ps) };
+                let _ = unsafe { EndPaint(hwnd, &ps) };
+                None
             });
+            if let Some((edit_hwnd, (x, y, w, h))) = move_edit {
+                unsafe {
+                    let _ = SetWindowPos(edit_hwnd, None, x, y, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+                }
+            }
             LRESULT(0)
         }
         WM_CTLCOLOREDIT => {
             let ret = APP_CTX.with(|c| {
-                if let Some(st) = c.borrow().as_ref() {
+                if let Ok(guard) = c.try_borrow()
+                    && let Some(st) = guard.as_ref()
+                {
                     let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
                     unsafe {
                         SetTextColor(hdc, COLORREF(st.palette.ink.to_colorref()));
@@ -2022,10 +2129,12 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             };
             let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) };
             let drag = APP_CTX.with(|c| {
-                c.borrow().as_ref().is_some_and(|st| {
-                    pt.y < (40.0 * st.dpi_scale) as i32
-                        && !st.hits.settings_btn.is_some_and(|r| pt_in(pt, r))
-                        && !st.hits.hide_btn.is_some_and(|r| pt_in(pt, r))
+                c.try_borrow().ok().is_some_and(|g| {
+                    g.as_ref().is_some_and(|st| {
+                        pt.y < (40.0 * st.dpi_scale) as i32
+                            && !st.hits.settings_btn.is_some_and(|r| pt_in(pt, r))
+                            && !st.hits.hide_btn.is_some_and(|r| pt_in(pt, r))
+                    })
                 })
             });
             if drag { LRESULT(HTCAPTION as isize) } else { def }
@@ -2035,31 +2144,33 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             if unsafe { GetCursorPos(&mut pt) }.is_ok() {
                 let _ = unsafe { windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut pt) };
                 let hand = APP_CTX.with(|c| {
-                    c.borrow().as_ref().is_some_and(|st| {
-                        let h = &st.hits;
-                        [
-                            h.settings_btn,
-                            h.hide_btn,
-                            h.send_btn,
-                            h.add_key_btn,
-                            h.retry_btn,
-                            h.mode_dry,
-                            h.mode_bg,
-                            h.mode_drive,
-                            h.stop_btn,
-                            h.confirm_cancel,
-                            h.confirm_now,
-                            h.ans_copy,
-                            h.ans_insert,
-                            h.ans_dismiss,
-                            h.footer_clear,
-                            h.footer_settings,
-                            h.footer_restart,
-                            h.footer_quit,
-                        ]
-                        .iter()
-                        .any(|r| r.is_some_and(|r| pt_in(pt, r)))
-                            || h.recent_rows.iter().any(|(r, _)| pt_in(pt, *r))
+                    c.try_borrow().ok().is_some_and(|g| {
+                        g.as_ref().is_some_and(|st| {
+                            let h = &st.hits;
+                            [
+                                h.settings_btn,
+                                h.hide_btn,
+                                h.send_btn,
+                                h.add_key_btn,
+                                h.retry_btn,
+                                h.mode_dry,
+                                h.mode_bg,
+                                h.mode_drive,
+                                h.stop_btn,
+                                h.confirm_cancel,
+                                h.confirm_now,
+                                h.ans_copy,
+                                h.ans_insert,
+                                h.ans_dismiss,
+                                h.footer_clear,
+                                h.footer_settings,
+                                h.footer_restart,
+                                h.footer_quit,
+                            ]
+                            .iter()
+                            .any(|r| r.is_some_and(|r| pt_in(pt, r)))
+                                || h.recent_rows.iter().any(|(r, _)| pt_in(pt, *r))
+                        })
                     })
                 });
                 if hand && let Ok(cur) = unsafe { LoadCursorW(None, IDC_HAND) } {
@@ -2076,8 +2187,11 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 x: (lparam.0 & 0xFFFF) as i16 as i32,
                 y: ((lparam.0 >> 16) & 0xFFFF) as i16 as i32,
             };
+            let mut fill_edit: Option<(HWND, String)> = None;
             let deferred = APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     if st.hits.settings_btn.is_some_and(|r| pt_in(pt, r))
                         || st.hits.add_key_btn.is_some_and(|r| pt_in(pt, r))
                         || st.hits.footer_settings.is_some_and(|r| pt_in(pt, r))
@@ -2146,22 +2260,27 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                             PostQuitMessage(0);
                         }
                     } else if let Some((_, title)) = st.hits.recent_rows.iter().find(|(r, _)| pt_in(pt, *r)).cloned() {
-                        let tw = wide(&title);
-                        unsafe {
-                            let _ = SetWindowTextW(st.edit_hwnd, PCWSTR(tw.as_ptr()));
-                            let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(st.edit_hwnd));
-                        }
+                        fill_edit = Some((st.edit_hwnd, title));
                     }
                 }
                 None
             });
+            if let Some((edit_hwnd, title)) = fill_edit {
+                let tw = wide(&title);
+                unsafe {
+                    let _ = SetWindowTextW(edit_hwnd, PCWSTR(tw.as_ptr()));
+                    let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(Some(edit_hwnd));
+                }
+            }
             run_deferred_ui(hwnd, deferred);
             LRESULT(0)
         }
         WM_MOUSEWHEEL => {
             let delta = ((wparam.0 >> 16) as i16) as i32;
             APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     let max_scroll = ((st.cfg.recent.len() as i32) * (42.0 * st.dpi_scale) as i32 - 140).max(0);
                     st.scroll_y = (st.scroll_y - delta / 3).clamp(0, max_scroll);
                     request_repaint(hwnd);
@@ -2170,7 +2289,11 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             LRESULT(0)
         }
         WM_SUBMIT_INPUT => {
-            let deferred = APP_CTX.with(|c| c.borrow_mut().as_mut().and_then(submit_edit_text));
+            let deferred = APP_CTX.with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(submit_edit_text))
+            });
             run_deferred_ui(hwnd, deferred);
             LRESULT(0)
         }
@@ -2178,7 +2301,9 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let mut events = Vec::new();
             let mut show_popover = false;
             APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     while let Ok(evt) = st.worker_rx.try_recv() {
                         if matches!(evt, WorkerEvent::Session(SessionNotice::ConfirmStarted(_))) {
                             show_popover = true;
@@ -2197,7 +2322,9 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_TIMER if wparam.0 == TIMER_OVERLAY => {
             APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     let now = elapsed_now(st.start);
                     st.overlay.tick(now, &st.palette);
                     for act in st.overlay.drain_actions() {
@@ -2211,7 +2338,11 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                             }
                         }
                     }
-                    if (st.active_task.is_some() || st.pending_confirm.is_some()) && st.popover_visible {
+                    if (st.active_task.is_some() || st.pending_confirm.is_some())
+                        && st.popover_visible
+                        && st.last_popover_paint.elapsed() >= Duration::from_millis(200)
+                    {
+                        st.last_popover_paint = Instant::now();
                         request_repaint(hwnd);
                     }
                 }
@@ -2222,7 +2353,9 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             let evt = (lparam.0 & 0xFFFF) as u32;
             if evt == WM_LBUTTONUP {
                 let deferred = APP_CTX.with(|c| {
-                    if let Some(st) = c.borrow_mut().as_mut() {
+                    if let Ok(mut guard) = c.try_borrow_mut()
+                        && let Some(st) = guard.as_mut()
+                    {
                         st.popover_visible = !st.popover_visible;
                         Some(UiDeferred::ShowPopover(st.popover_visible))
                     } else {
@@ -2231,7 +2364,12 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 });
                 run_deferred_ui(hwnd, deferred);
             } else if evt == WM_RBUTTONUP {
-                let mode = APP_CTX.with(|c| c.borrow().as_ref().map(|s| s.cfg.parsed_mode()).unwrap_or(Mode::DryRun));
+                let mode = APP_CTX.with(|c| {
+                    c.try_borrow()
+                        .ok()
+                        .and_then(|g| g.as_ref().map(|s| s.cfg.parsed_mode()))
+                        .unwrap_or(Mode::DryRun)
+                });
                 show_tray_menu(hwnd, mode);
             }
             LRESULT(0)
@@ -2239,7 +2377,9 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             let deferred = APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     match id {
                         ID_TRAY_SHOW => {
                             st.popover_visible = true;
@@ -2273,7 +2413,9 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_CLOSE => {
             APP_CTX.with(|c| {
-                if let Some(st) = c.borrow_mut().as_mut() {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
                     st.popover_visible = false;
                 }
             });
@@ -2292,11 +2434,56 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
 
 unsafe extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
+        WM_CTLCOLORSTATIC | WM_CTLCOLORBTN => {
+            let colors = APP_CTX.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref().map(|st| {
+                        (
+                            st.palette.ink.to_colorref(),
+                            st.palette.surface.to_colorref(),
+                            st.surface_brush.0 as isize,
+                        )
+                    })
+                })
+            });
+            if let Some((fg, bg, br)) = colors {
+                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                unsafe {
+                    SetTextColor(hdc, COLORREF(fg));
+                    SetBkColor(hdc, COLORREF(bg));
+                }
+                return LRESULT(br);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_CTLCOLOREDIT => {
+            let colors = APP_CTX.with(|c| {
+                c.try_borrow().ok().and_then(|g| {
+                    g.as_ref().map(|st| {
+                        (
+                            st.palette.ink.to_colorref(),
+                            st.palette.surface_sunken.to_colorref(),
+                            st.edit_brush.0 as isize,
+                        )
+                    })
+                })
+            });
+            if let Some((fg, bg, br)) = colors {
+                let hdc = windows::Win32::Graphics::Gdi::HDC(wparam.0 as *mut _);
+                unsafe {
+                    SetTextColor(hdc, COLORREF(fg));
+                    SetBkColor(hdc, COLORREF(bg));
+                }
+                return LRESULT(br);
+            }
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
         WM_COMMAND => {
             let id = wparam.0 & 0xFFFF;
             if id == ID_SET_SAVE {
                 let save_info = APP_CTX.with(|c| {
-                    if let Some(st) = c.borrow_mut().as_mut()
+                    if let Ok(mut guard) = c.try_borrow_mut()
+                        && let Some(st) = guard.as_mut()
                         && let Some(sc) = st.settings.take()
                     {
                         let provider = read_window_text(sc.provider_edit).trim().to_string();
@@ -2328,12 +2515,14 @@ unsafe extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM,
                             force_restart: true,
                         };
                         let worker_tx = st.worker_tx.clone();
-                        Some((sc.hwnd, st.hwnd, env_key, api_key, worker_tx, connect_cmd))
+                        Some((sc.hwnd, sc.font, st.hwnd, env_key, api_key, worker_tx, connect_cmd))
                     } else {
                         None
                     }
                 });
-                if let Some((settings_hwnd, popover_hwnd, env_key, api_key, worker_tx, connect_cmd)) = save_info {
+                if let Some((settings_hwnd, settings_font, popover_hwnd, env_key, api_key, worker_tx, connect_cmd)) =
+                    save_info
+                {
                     if let Some(key_name) = env_key
                         && let Err(e) = set_user_env(&key_name, &api_key)
                     {
@@ -2350,15 +2539,21 @@ unsafe extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM,
                     let _ = worker_tx.send(connect_cmd);
                     unsafe {
                         let _ = DestroyWindow(settings_hwnd);
+                        let _ = DeleteObject(settings_font);
                     }
                     request_repaint(popover_hwnd);
                 }
                 return LRESULT(0);
             } else if id == ID_SET_CANCEL {
-                let to_destroy = APP_CTX.with(|c| c.borrow_mut().as_mut().and_then(|st| st.settings.take()));
+                let to_destroy = APP_CTX.with(|c| {
+                    c.try_borrow_mut()
+                        .ok()
+                        .and_then(|mut g| g.as_mut().and_then(|st| st.settings.take()))
+                });
                 if let Some(sc) = to_destroy {
                     unsafe {
                         let _ = DestroyWindow(sc.hwnd);
+                        let _ = DeleteObject(sc.font);
                     }
                 }
                 return LRESULT(0);
@@ -2366,19 +2561,29 @@ unsafe extern "system" fn settings_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM,
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
         }
         WM_CLOSE => {
-            let to_destroy = APP_CTX.with(|c| c.borrow_mut().as_mut().and_then(|st| st.settings.take()));
+            let to_destroy = APP_CTX.with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|st| st.settings.take()))
+            });
             if let Some(sc) = to_destroy {
                 unsafe {
                     let _ = DestroyWindow(sc.hwnd);
+                    let _ = DeleteObject(sc.font);
                 }
             }
             LRESULT(0)
         }
         WM_KEYDOWN if wparam.0 == VK_ESCAPE.0 as usize => {
-            let to_destroy = APP_CTX.with(|c| c.borrow_mut().as_mut().and_then(|st| st.settings.take()));
+            let to_destroy = APP_CTX.with(|c| {
+                c.try_borrow_mut()
+                    .ok()
+                    .and_then(|mut g| g.as_mut().and_then(|st| st.settings.take()))
+            });
             if let Some(sc) = to_destroy {
                 unsafe {
                     let _ = DestroyWindow(sc.hwnd);
+                    let _ = DeleteObject(sc.font);
                 }
             }
             LRESULT(0)
@@ -2399,6 +2604,10 @@ struct GuiSession {
 }
 
 fn worker_main(hwnd_raw: isize, rx: Receiver<WorkerCmd>, tx: Sender<WorkerEvent>, confirm_slot: ConfirmSlot) {
+    // Initialize COM (MTA) on the worker thread for UI Automation and WinRT capture.
+    if let Err(e) = win::init() {
+        append_log(&format!("[worker COM init] {e}"));
+    }
     let emit = |evt: WorkerEvent| {
         let _ = tx.send(evt);
         unsafe {

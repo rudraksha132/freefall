@@ -175,23 +175,28 @@ impl CompanionOverlay {
     }
 
     pub fn hide(&mut self) {
-        OVERLAY_CTX.with(|cell| {
-            if let Some(inner) = cell.borrow_mut().as_mut() {
+        let to_hide = OVERLAY_CTX.with(|cell| {
+            let mut hwnds = Vec::new();
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(inner) = guard.as_mut()
+            {
                 if inner.visible {
-                    unsafe {
-                        let _ = ShowWindow(inner.hwnd, SW_HIDE);
-                    }
+                    hwnds.push(inner.hwnd);
                     inner.visible = false;
                 }
                 if inner.ink_visible {
-                    unsafe {
-                        let _ = ShowWindow(inner.ink_hwnd, SW_HIDE);
-                    }
+                    hwnds.push(inner.ink_hwnd);
                     inner.ink_visible = false;
                 }
                 inner.hits = HitRects::default();
             }
+            hwnds
         });
+        for hwnd in to_hide {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+            }
+        }
     }
 
     pub fn tick(&mut self, time: f64, palette: &Palette) {
@@ -215,16 +220,21 @@ impl CompanionOverlay {
     fn render_buddy_window(&mut self, time: f64, pointer: Point2, palette: &Palette, scale: f64) {
         let should_show = self.model.visible || self.model.ripple.is_some();
         if !should_show {
-            OVERLAY_CTX.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut()
+            let hide_hwnd = OVERLAY_CTX.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(inner) = guard.as_mut()
                     && inner.visible
                 {
-                    unsafe {
-                        let _ = ShowWindow(inner.hwnd, SW_HIDE);
-                    }
                     inner.visible = false;
+                    return Some(inner.hwnd);
                 }
+                None
             });
+            if let Some(hwnd) = hide_hwnd {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
             return;
         }
 
@@ -353,8 +363,8 @@ impl CompanionOverlay {
                 let now_w = 46.0 * scale;
                 let ph = 34.0 * scale;
                 let pw = 34.0 * scale + sw as f64 + 18.0 * scale + cancel_w + 6.0 * scale + now_w + 10.0 * scale;
-                let px = (drop_cx - pw * 0.5).clamp(6.0, w as f64 - pw - 6.0);
-                let py = (drop_cy + 24.0 * scale).clamp(6.0, h as f64 - ph - 6.0);
+                let px = (drop_cx - pw * 0.5).clamp(6.0, (w as f64 - pw - 6.0).max(6.0));
+                let py = (drop_cy + 24.0 * scale).clamp(6.0, (h as f64 - ph - 6.0).max(6.0));
 
                 canvas.fill_round_rect(px, py + 4.0 * scale, pw, ph, ph * 0.5, Color::rgba(0, 0, 0, 62));
                 canvas.fill_round_rect(px, py, pw, ph, ph * 0.5, palette.pill_bg);
@@ -456,8 +466,8 @@ impl CompanionOverlay {
                 );
                 let ph = 26.0 * scale;
                 let pw = 24.0 * scale + lw as f64 + 10.0 * scale + 20.0 * scale + 6.0 * scale;
-                let px = (drop_cx - pw * 0.5).clamp(6.0, w as f64 - pw - 6.0);
-                let py = (drop_cy + 24.0 * scale).clamp(6.0, h as f64 - ph - 6.0);
+                let px = (drop_cx - pw * 0.5).clamp(6.0, (w as f64 - pw - 6.0).max(6.0));
+                let py = (drop_cy + 24.0 * scale).clamp(6.0, (h as f64 - ph - 6.0).max(6.0));
 
                 canvas.fill_round_rect(px, py + 3.0 * scale, pw, ph, ph * 0.5, Color::rgba(0, 0, 0, 54));
                 canvas.fill_round_rect(px, py, pw, ph, ph * 0.5, palette.pill_bg);
@@ -503,53 +513,77 @@ impl CompanionOverlay {
 
         let over_pill = hits.pill.is_some_and(|r| pt_in_rect(pointer, r));
 
-        OVERLAY_CTX.with(|cell| {
-            if let Some(inner) = cell.borrow_mut().as_mut() {
+        let pending = OVERLAY_CTX.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(inner) = guard.as_mut()
+            {
                 inner.hits = hits;
-                if inner.interactive != over_pill {
-                    let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
-                    let ex = if over_pill { base } else { base | WS_EX_TRANSPARENT };
-                    unsafe {
-                        let _ = SetWindowLongPtrW(
-                            inner.hwnd,
-                            windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
-                            ex.0 as isize,
-                        );
-                        let _ = SetWindowPos(
-                            inner.hwnd,
-                            Some(HWND_TOPMOST),
-                            0,
-                            0,
-                            0,
-                            0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
-                    }
+                let toggle_interactive = if inner.interactive != over_pill {
                     inner.interactive = over_pill;
-                }
-                present_layered(inner.hwnd, ox, oy, &canvas);
-                if !inner.visible {
-                    unsafe {
-                        let _ = ShowWindow(inner.hwnd, SW_SHOWNOACTIVATE);
-                    }
+                    Some(over_pill)
+                } else {
+                    None
+                };
+                let show = !inner.visible;
+                if show {
                     inner.visible = true;
                 }
+                Some((inner.hwnd, toggle_interactive, show))
+            } else {
+                None
             }
         });
+        if let Some((hwnd, toggle_interactive, show)) = pending {
+            if let Some(interactive) = toggle_interactive {
+                let base = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                let ex = if interactive { base } else { base | WS_EX_TRANSPARENT };
+                unsafe {
+                    let _ = SetWindowLongPtrW(
+                        hwnd,
+                        windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
+                        ex.0 as isize,
+                    );
+                    let _ = SetWindowPos(
+                        hwnd,
+                        Some(HWND_TOPMOST),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE
+                            | SWP_NOSIZE
+                            | SWP_NOZORDER
+                            | SWP_NOACTIVATE
+                            | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
+                    );
+                }
+            }
+            present_layered(hwnd, ox, oy, &canvas);
+            if show {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
     }
 
     fn render_ink_window(&self, time: f64) {
         if self.model.ink.is_empty() {
-            OVERLAY_CTX.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut()
+            let hide_hwnd = OVERLAY_CTX.with(|cell| {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(inner) = guard.as_mut()
                     && inner.ink_visible
                 {
-                    unsafe {
-                        let _ = ShowWindow(inner.ink_hwnd, SW_HIDE);
-                    }
                     inner.ink_visible = false;
+                    return Some(inner.ink_hwnd);
                 }
+                None
             });
+            if let Some(hwnd) = hide_hwnd {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+            }
             return;
         }
         let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as u32;
@@ -577,7 +611,7 @@ impl CompanionOverlay {
                         let (tw, th) = measure_text(&m.text, 280, 13, font_weight("semibold"), true);
                         let bw = tw as f64 + 20.0;
                         let bh = th as f64 + 10.0;
-                        let bx = (m.x + m.w * 0.5 - bw * 0.5).clamp(8.0, sw as f64 - bw - 8.0);
+                        let bx = (m.x + m.w * 0.5 - bw * 0.5).clamp(8.0, (sw as f64 - bw - 8.0).max(8.0));
                         let by = if m.y + m.h + 10.0 + bh < sh as f64 {
                             m.y + m.h + 10.0
                         } else {
@@ -603,30 +637,37 @@ impl CompanionOverlay {
                 }
             }
         }
-        OVERLAY_CTX.with(|cell| {
-            if let Some(inner) = cell.borrow_mut().as_mut() {
-                present_layered(inner.ink_hwnd, 0, 0, &canvas);
-                if !inner.ink_visible {
-                    unsafe {
-                        let _ = ShowWindow(inner.ink_hwnd, SW_SHOWNOACTIVATE);
-                    }
-                    inner.ink_visible = true;
-                }
+        let ink_target = OVERLAY_CTX.with(|cell| {
+            if let Ok(mut guard) = cell.try_borrow_mut()
+                && let Some(inner) = guard.as_mut()
+            {
+                let show = !inner.ink_visible;
+                inner.ink_visible = true;
+                Some((inner.ink_hwnd, show))
+            } else {
+                None
             }
         });
+        if let Some((ink_hwnd, show)) = ink_target {
+            present_layered(ink_hwnd, 0, 0, &canvas);
+            if show {
+                unsafe {
+                    let _ = ShowWindow(ink_hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+        }
     }
 }
 
 impl Drop for CompanionOverlay {
     fn drop(&mut self) {
-        OVERLAY_CTX.with(|cell| {
-            if let Some(inner) = cell.borrow_mut().take() {
-                unsafe {
-                    let _ = DestroyWindow(inner.hwnd);
-                    let _ = DestroyWindow(inner.ink_hwnd);
-                }
+        let taken = OVERLAY_CTX.with(|cell| cell.try_borrow_mut().ok().and_then(|mut g| g.take()));
+        if let Some(inner) = taken {
+            unsafe {
+                let _ = DestroyWindow(inner.hwnd);
+                let _ = DestroyWindow(inner.ink_hwnd);
             }
-        });
+        }
     }
 }
 
@@ -707,7 +748,9 @@ unsafe extern "system" fn overlay_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, 
         if tag == 1 {
             let pt = current_pointer();
             OVERLAY_CTX.with(|cell| {
-                if let Some(inner) = cell.borrow_mut().as_mut() {
+                if let Ok(mut guard) = cell.try_borrow_mut()
+                    && let Some(inner) = guard.as_mut()
+                {
                     if inner.hits.stop_btn.is_some_and(|r| pt_in_rect(pt, r)) {
                         inner.actions.push(OverlayAction::StopTask);
                     } else if let Some(cid) = inner.hits.confirm_id.clone() {
@@ -731,10 +774,12 @@ unsafe extern "system" fn overlay_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, 
     if msg == windows::Win32::UI::WindowsAndMessaging::WM_SETCURSOR {
         let pt = current_pointer();
         let clickable = OVERLAY_CTX.with(|cell| {
-            cell.borrow().as_ref().is_some_and(|inner| {
-                inner.hits.stop_btn.is_some_and(|r| pt_in_rect(pt, r))
-                    || inner.hits.cancel_btn.is_some_and(|r| pt_in_rect(pt, r))
-                    || inner.hits.now_btn.is_some_and(|r| pt_in_rect(pt, r))
+            cell.try_borrow().ok().is_some_and(|guard| {
+                guard.as_ref().is_some_and(|inner| {
+                    inner.hits.stop_btn.is_some_and(|r| pt_in_rect(pt, r))
+                        || inner.hits.cancel_btn.is_some_and(|r| pt_in_rect(pt, r))
+                        || inner.hits.now_btn.is_some_and(|r| pt_in_rect(pt, r))
+                })
             })
         });
         if clickable {
