@@ -301,7 +301,7 @@ Push-Location -LiteralPath $Out
 try {
   & $Wix extension add $UiExt
   if ($LASTEXITCODE -ne 0) { throw "cannot add $UiExt" }
-  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt `
+  & $Wix build (Join-Path $Here "Freefall.wxs") -arch x64 -ext $UiExt -b $Here `
     -d "Version=$Version" -d "StageDir=$Stage" -d "LicenseRtf=$LicenseRtf" -o $Msi
   if ($LASTEXITCODE -ne 0) { throw "wix build failed" }
 } finally {
