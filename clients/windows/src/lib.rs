@@ -23,7 +23,10 @@
 
 pub mod background;
 pub mod brain;
+pub mod canvas;
+pub mod companion;
 pub mod frame;
+pub mod gui_config;
 pub mod hooks;
 pub mod keys;
 pub mod open;
@@ -59,10 +62,14 @@ pub fn disclosure(a: &Args) -> String {
     )
 }
 
-/// The binary: `--fake` runs the fake backends on any OS; otherwise the real
-/// Windows backends (Windows only).
+/// The binary: on Windows, no arguments or `--ui` launches the native desktop
+/// app (tray icon, chat popover, settings, and flying Drop companion).
+/// `--fake` runs the fake backends on any OS; other flags run CLI mode.
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if should_launch_gui(&args) {
+        return launch_gui();
+    }
     let a = match runner::parse_args(&args) {
         Ok(a) => a,
         Err(e) => {
@@ -80,6 +87,30 @@ pub fn main() -> i32 {
         run_real(&a, print)
     };
     runner::exit_code(result)
+}
+
+pub fn should_launch_gui(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--ui" || a == "--app") {
+        return true;
+    }
+    cfg!(windows) && args.is_empty()
+}
+
+#[cfg(windows)]
+fn launch_gui() -> i32 {
+    match win::app::run_gui() {
+        Ok(()) => 0,
+        Err(e) => {
+            eprintln!("error: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_gui() -> i32 {
+    eprintln!("error: the Freefall desktop UI runs on Windows only; use --fake here");
+    1
 }
 
 /// A real run, with the bundled brain started first when none listens

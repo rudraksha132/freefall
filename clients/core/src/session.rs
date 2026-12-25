@@ -170,6 +170,43 @@ fn refusal_hint(events: &[plan::PlannedEvent]) -> Option<&'static str> {
 /// Interactive confirmation callback (`confirm.request`): returns true to approve.
 pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
+/// Live event notices forwarded to a GUI client (popover steps, companion overlay).
+#[derive(Debug, Clone)]
+pub enum SessionNotice {
+    SessionCreated {
+        session: String,
+    },
+    Label(String),
+    Say(String),
+    Error {
+        code: String,
+        message: String,
+    },
+    TaskUpdated {
+        state: String,
+        title: String,
+    },
+    CommandStarted {
+        cmd_id: String,
+        line: String,
+        screen_point: Option<[f64; 2]>,
+    },
+    CommandFinished {
+        cmd_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+    ConfirmStarted(ConfirmRequest),
+    ConfirmEnded {
+        confirm_id: String,
+        approved: bool,
+    },
+    InkDraw(Value),
+    UserStopped,
+}
+
+pub type NoticeHandler = Box<dyn FnMut(SessionNotice)>;
+
 const MAX_CLIPBOARD_PNG: usize = 12 * 1024 * 1024;
 const PNG_MAGIC: [u8; 4] = [0x89, 0x50, 0x4E, 0x47];
 
@@ -200,6 +237,8 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     /// Interactive confirmation handler (`confirm.request`), if any.
     confirm: Option<ConfirmHandler>,
+    /// Live UI observer callback for GUI clients.
+    on_notice: Option<NoticeHandler>,
     /// Last `client.state` payload sent, to emit only on change.
     last_state: Option<ClientState>,
     /// The last pixel click this client posted, with the frame it was in:
@@ -240,6 +279,7 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             confirm: None,
+            on_notice: None,
             last_state: None,
             clicked: None,
             secure_focus: false,
@@ -253,6 +293,56 @@ impl<T: Transport> Client<T> {
 
     pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
         self.confirm = Some(handler);
+    }
+
+    pub fn set_notice_handler(&mut self, handler: NoticeHandler) {
+        self.on_notice = Some(handler);
+    }
+
+    fn emit_notice(&mut self, notice: SessionNotice) {
+        if let Some(cb) = self.on_notice.as_mut() {
+            cb(notice);
+        }
+    }
+
+    pub fn last_mapping(&self) -> Option<Mapping> {
+        self.frames.back().map(|(_, m)| *m)
+    }
+
+    pub fn reset_stop(&mut self) {
+        self.stopped = false;
+        self.queue.clear();
+        self.wake = None;
+    }
+
+    /// Ask the brain to insert the latest answer into the focused app field.
+    pub fn send_answer_insert(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::ANSWER_INSERT, &json!({ "text": text }))
+    }
+
+    /// Stop the running task immediately and release any held keys/buttons.
+    pub fn stop_active_task(&mut self) -> Result<(), String> {
+        self.stopped = true;
+        let released = self.release_input();
+        self.wake = None;
+        let cmd_ids: Vec<String> = self.queue.drain(..).map(|c| c.cmd_id).collect();
+        let at = self.now();
+        self.finished.extend(cmd_ids.iter().map(|id| CommandResult {
+            cmd_id: id.clone(),
+            ok: false,
+            at,
+            error: Some("bad_command: stopped by the user".into()),
+            observed: None,
+        }));
+        let nack = InputNack {
+            scope: NackScope::Escape,
+            cmd_ids,
+            released,
+        };
+        self.send(ev::INPUT_NACK, &nack)?;
+        self.send_results()?;
+        self.emit_notice(SessionNotice::UserStopped);
+        Ok(())
     }
 
     pub fn now(&self) -> f64 {
@@ -486,7 +576,12 @@ impl<T: Transport> Client<T> {
 
     fn handle(&mut self, event: &BrainEvent) -> Result<(), String> {
         match event {
-            BrainEvent::SessionCreated(c) => self.session = Some(c.session.clone()),
+            BrainEvent::SessionCreated(c) => {
+                self.session = Some(c.session.clone());
+                self.emit_notice(SessionNotice::SessionCreated {
+                    session: c.session.clone(),
+                });
+            }
             BrainEvent::Label(l) => {
                 if matches!(l.label.as_str(), "Paused" | "Listening") {
                     // The task ended. As on macOS, what is left never runs and
@@ -496,17 +591,27 @@ impl<T: Transport> Client<T> {
                     self.release_input();
                 }
                 self.labels.push(l.label.clone());
+                self.emit_notice(SessionNotice::Label(l.label.clone()));
             }
-            BrainEvent::Say(s) => self.said.push(s.text.clone()),
-            BrainEvent::Error(e) => self
-                .log
-                .push(without_typed_text(&format!("brain error {}: {}", e.code, e.message))),
+            BrainEvent::Say(s) => {
+                self.said.push(s.text.clone());
+                self.emit_notice(SessionNotice::Say(s.text.clone()));
+            }
+            BrainEvent::Error(e) => {
+                self.log
+                    .push(without_typed_text(&format!("brain error {}: {}", e.code, e.message)));
+                self.emit_notice(SessionNotice::Error {
+                    code: e.code.clone(),
+                    message: e.message.clone(),
+                });
+            }
             BrainEvent::Commands(c) => {
                 self.queue.extend(c.cmds.iter().cloned());
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
                 let _ = self.poll_user();
+                self.emit_notice(SessionNotice::ConfirmStarted(r.clone()));
                 let approved = if self.stopped {
                     false
                 } else if self.cfg.confirm == ConfirmPolicy::Approve {
@@ -519,6 +624,10 @@ impl<T: Transport> Client<T> {
                 } else {
                     false
                 };
+                self.emit_notice(SessionNotice::ConfirmEnded {
+                    confirm_id: r.confirm_id.clone(),
+                    approved,
+                });
                 // The summary is the line asked about: a typed value prints as its length.
                 self.log
                     .push(without_typed_text(&format!("confirm {:?}: {}", approved, r.summary)));
@@ -553,7 +662,16 @@ impl<T: Transport> Client<T> {
                     },
                 )?;
             }
-            BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::TaskUpdated(t) => {
+                self.emit_notice(SessionNotice::TaskUpdated {
+                    state: t.state.clone(),
+                    title: t.title.clone(),
+                });
+            }
+            BrainEvent::InkDraw(data) => {
+                self.emit_notice(SessionNotice::InkDraw(data.clone()));
+            }
+            BrainEvent::Other(_) => {}
         }
         Ok(())
     }
@@ -592,10 +710,27 @@ impl<T: Transport> Client<T> {
         self.send(ev::COMMAND_RESULTS, &CommandResults { results })
     }
 
+    fn command_screen_point(&self, c: &WireCommand) -> Option<[f64; 2]> {
+        let line = lines::parse(&c.line).ok()?;
+        let (px, py) = line.point()?;
+        let seq = c.frame_seq.or(c.seq);
+        let mapping = seq
+            .and_then(|s| self.frames.iter().find(|(fs, _)| *fs == s).map(|(_, m)| *m))
+            .or_else(|| self.frames.back().map(|(_, m)| *m))?;
+        let (gx, gy) = mapping.to_global(px, py).ok()?;
+        Some([gx, gy])
+    }
+
     fn execute(&mut self, c: &WireCommand) -> CommandResult {
+        let screen_point = self.command_screen_point(c);
+        self.emit_notice(SessionNotice::CommandStarted {
+            cmd_id: c.cmd_id.clone(),
+            line: without_typed_text(&c.line),
+            screen_point,
+        });
         let outcome = self.run(c);
         let at = self.now();
-        match outcome {
+        let res = match outcome {
             Ok(observed) => CommandResult {
                 cmd_id: c.cmd_id.clone(),
                 ok: true,
@@ -610,7 +745,13 @@ impl<T: Transport> Client<T> {
                 error: Some(error),
                 observed: None,
             },
-        }
+        };
+        self.emit_notice(SessionNotice::CommandFinished {
+            cmd_id: res.cmd_id.clone(),
+            ok: res.ok,
+            error: res.error.clone(),
+        });
+        res
     }
 
     fn run(&mut self, c: &WireCommand) -> Result<Value, String> {
@@ -948,6 +1089,9 @@ impl<T: Transport> Client<T> {
         };
         self.send(ev::INPUT_NACK, &nack)?;
         self.send_results()?;
+        if d == Decision::KillAll {
+            self.emit_notice(SessionNotice::UserStopped);
+        }
         Ok(d)
     }
 
