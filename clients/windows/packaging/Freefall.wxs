@@ -23,9 +23,12 @@
     <MajorUpgrade DowngradeErrorMessage="A newer version of Freefall is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <!-- Apps and features: links. No Modify button (there is one feature):
+    <Icon Id="FreefallIcon" SourceFile="freefall.ico" />
+
+    <!-- Apps and features: links and icon. No Modify button (there is one feature):
          WixUI_Minimal below sets ARPNOMODIFY itself, and setting it here too
          fails the build (WIX0091, duplicate property). -->
+    <Property Id="ARPPRODUCTICON" Value="FreefallIcon" />
     <Property Id="ARPURLINFOABOUT" Value="https://github.com/walidboulanouar/freefall" />
     <Property Id="ARPHELPLINK" Value="https://github.com/walidboulanouar/freefall/issues" />
 
@@ -50,7 +53,8 @@
       <Component Id="StartMenuEntry" Guid="3F6C1B7A-9D2E-4E51-A8C4-6B0F2D9E7C13">
         <Shortcut Id="FreefallStart"
                   Name="Freefall"
-                  Description="Start the Freefall brain and give it tasks"
+                  Description="Start Freefall"
+                  Icon="FreefallIcon"
                   Target="[INSTALLFOLDER]freefall.cmd"
                   WorkingDirectory="INSTALLFOLDER" />
         <RegistryValue Root="HKCU" Key="Software\Freefall" Name="StartMenuEntry" Type="integer" Value="1" KeyPath="yes" />

@@ -73,8 +73,12 @@ def test_the_installer_has_pages_and_says_where_freefall_went():
 def test_apps_and_features_lists_it_with_links_and_no_modify():
     pkg = wxs().find(f"{W}Package")
     props = {p.get("Id"): p.get("Value") for p in pkg.findall(f"{W}Property")}
+    assert props["ARPPRODUCTICON"] == "FreefallIcon"
     assert props["ARPURLINFOABOUT"].startswith("https://github.com/")
     assert props["ARPHELPLINK"].startswith("https://github.com/")
+    icons = {i.get("Id"): i.get("SourceFile") for i in pkg.findall(f"{W}Icon")}
+    assert icons["FreefallIcon"] == "freefall.ico"
+    assert (PKG / "freefall.ico").is_file()
     # No Modify button: WixUI_Minimal sets ARPNOMODIFY=1 (and so must not be
     # set here, see below); check-msi.ps1 sees the result on Windows.
     assert pkg.find(f"{UI}WixUI").get("Id") == "WixUI_Minimal"
@@ -144,7 +148,7 @@ def test_freefall_wxs_defines_nothing_wixui_minimal_defines():
     # SetProperty is a custom action named Set<Id>; the property it sets is not defined.
     clashes = {kind: ours[kind] & WIXUI_MINIMAL_502[kind] for kind in ours}
     assert not any(clashes.values()), clashes
-    assert ours["Property"] == {"ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
+    assert ours["Property"] == {"ARPPRODUCTICON", "ARPURLINFOABOUT", "ARPHELPLINK"}, "the check sees our properties"
 
 
 def test_the_build_pins_the_ui_extension_and_passes_the_license():

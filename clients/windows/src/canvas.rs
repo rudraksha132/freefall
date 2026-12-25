@@ -309,10 +309,12 @@ impl Canvas {
                     self.blend_px(px, py, col, fill_cov);
                 }
 
-                // Crisp white outline (1.5 px in 28-pt space).
-                let rim = (0.8 + 0.4 / k - d.abs()).clamp(0.0, 1.0);
-                if rim > 0.0 {
-                    self.blend_px(px, py, Color::rgba(255, 255, 255, 240), rim);
+                // Crisp white outline only on the floating screen-space companion so it pops over any window.
+                if with_glow {
+                    let rim = (0.8 + 0.4 / k - d.abs()).clamp(0.0, 1.0);
+                    if rim > 0.0 {
+                        self.blend_px(px, py, Color::rgba(255, 255, 255, 240), rim);
+                    }
                 }
             }
         }
@@ -365,23 +367,65 @@ impl Canvas {
         draw_edge(x, y + h, x, y);
     }
 
-    /// Generate a 32x32 BGRA Drop icon bitmap suitable for `CreateIconIndirect`.
+    /// Generate a crisp 32-bit BGRA bitmap matching `docs/favicon.svg`
+    /// (`#ff9a6a` -> `#ff6a35` -> `#e8532b` + specular highlight) for tray & window icons.
     pub fn tray_icon_bgra(size: u32) -> Vec<u8> {
-        let mut c = Canvas::new(size, size);
-        let p = Palette::dark();
-        let pad = size as f64 * 0.06;
-        c.draw_drop(pad, pad, size as f64 - pad * 2.0, BuddyState::Idle, &p, 0.0, 0.0, false);
-        // Un-premultiply for standard GDI 32-bit icon bitmap.
-        for px in c.data.chunks_exact_mut(4) {
-            let a = px[3];
-            if a > 0 && a < 255 {
-                let f = 255.0 / a as f64;
-                px[0] = (px[0] as f64 * f).min(255.0) as u8;
-                px[1] = (px[1] as f64 * f).min(255.0) as u8;
-                px[2] = (px[2] as f64 * f).min(255.0) as u8;
+        let mut data = vec![0u8; (size as usize) * (size as usize) * 4];
+        let scale = 64.0 / size.max(1) as f64;
+        let ang = 40.0 * PI / 180.0;
+        let ca = ang.cos();
+        let sa = ang.sin();
+        let c0 = Color::hex(0xFF9A6A, 255);
+        let c1 = Color::hex(0xFF6A35, 255);
+        let c2 = Color::hex(0xE8532B, 255);
+        for py in 0..size {
+            for px in 0..size {
+                let mut r_acc = 0.0;
+                let mut g_acc = 0.0;
+                let mut b_acc = 0.0;
+                let mut a_acc = 0.0;
+                for sy in 0..2 {
+                    for sx in 0..2 {
+                        let x = (px as f64 + (sx as f64 + 0.5) * 0.5) * scale;
+                        let y = (py as f64 + (sy as f64 + 0.5) * 0.5) * scale;
+                        let dc = (x - 38.0).hypot(y - 38.0) - 24.0;
+                        let dt = sd_triangle((x, y), (6.0, 4.0), (44.0, 15.0), (15.0, 45.0));
+                        let d = dc.min(dt);
+                        let cov = (0.5 - d / scale).clamp(0.0, 1.0);
+                        if cov > 0.0 {
+                            let t = ((x + y) / 128.0).clamp(0.0, 1.0);
+                            let mut col = if t < 0.55 {
+                                lerp_color(c0, c1, t / 0.55)
+                            } else {
+                                lerp_color(c1, c2, (t - 0.55) / 0.45)
+                            };
+                            let dx = x - 33.0;
+                            let dy = y - 27.0;
+                            let ex = dx * ca - dy * sa;
+                            let ey = dx * sa + dy * ca;
+                            let ed = (ex / 9.0).powi(2) + (ey / 5.5).powi(2);
+                            if ed < 1.0 {
+                                let hl = 0.35 * ((1.0 - ed) * 2.2).clamp(0.0, 1.0);
+                                col = lerp_color(col, Color::rgba(255, 255, 255, 255), hl);
+                            }
+                            r_acc += col.r as f64 * cov;
+                            g_acc += col.g as f64 * cov;
+                            b_acc += col.b as f64 * cov;
+                            a_acc += cov;
+                        }
+                    }
+                }
+                if a_acc > 0.001 {
+                    let inv = 1.0 / a_acc;
+                    let idx = ((py as usize) * (size as usize) + (px as usize)) * 4;
+                    data[idx] = (b_acc * inv).clamp(0.0, 255.0).round() as u8;
+                    data[idx + 1] = (g_acc * inv).clamp(0.0, 255.0).round() as u8;
+                    data[idx + 2] = (r_acc * inv).clamp(0.0, 255.0).round() as u8;
+                    data[idx + 3] = ((a_acc * 0.25) * 255.0).clamp(0.0, 255.0).round() as u8;
+                }
             }
         }
-        c.data
+        data
     }
 }
 

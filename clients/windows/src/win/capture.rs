@@ -160,6 +160,8 @@ impl Stream {
         let pool =
             Direct3D11CaptureFramePool::CreateFreeThreaded(&d3d.winrt, FORMAT, 2, size).map_err(err("frame pool"))?;
         let session = pool.CreateCaptureSession(&item).map_err(err("session"))?;
+        // Hide the OS capture border around the shared screen/window when supported (Windows 11+).
+        let _ = session.SetIsBorderRequired(false);
         session.StartCapture().map_err(err("start"))?;
         Ok(Stream {
             pool,

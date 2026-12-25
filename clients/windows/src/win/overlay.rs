@@ -317,10 +317,10 @@ impl CompanionOverlay {
 
             // 5. SpeechBubble next to the Drop.
             if let Some(b) = &self.model.bubble {
-                let max_text_w = (220.0 * scale) as i32;
-                let (tw, th) = measure_text(&b.text, max_text_w, (13.0 * scale) as i32, font_weight("medium"), true);
-                let bw = (tw as f64 + 24.0 * scale).max(60.0 * scale);
-                let bh = (th as f64 + 16.0 * scale).max(32.0 * scale);
+                let max_text_w = (230.0 * scale) as i32;
+                let (tw, th) = measure_text(&b.text, max_text_w, (14.0 * scale) as i32, font_weight("medium"), true);
+                let bw = (tw as f64 + 24.0 * scale).max(64.0 * scale);
+                let bh = (th as f64 + 16.0 * scale).max(34.0 * scale);
                 let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) } as f64;
                 let flip = center_x + 24.0 * scale + bw > screen_w;
                 let bx = if flip {
@@ -329,7 +329,7 @@ impl CompanionOverlay {
                     drop_cx + 18.0 * scale
                 };
                 let by = drop_cy - bh * 0.5;
-                canvas.fill_round_rect(bx, by + 3.0 * scale, bw, bh, 12.0 * scale, Color::rgba(0, 0, 0, 46));
+                canvas.fill_round_rect(bx, by + 3.0 * scale, bw, bh, 12.0 * scale, Color::rgba(0, 0, 0, 52));
                 canvas.fill_round_rect(bx, by, bw, bh, 12.0 * scale, palette.pill_bg);
                 canvas.stroke_round_rect(bx, by, bw, bh, 12.0 * scale, 1.0, palette.hairline_strong);
                 draw_text_alpha(
@@ -339,7 +339,7 @@ impl CompanionOverlay {
                     (by + 8.0 * scale) as i32,
                     tw + 4,
                     th + 4,
-                    (13.0 * scale) as i32,
+                    (14.0 * scale) as i32,
                     font_weight("medium"),
                     palette.ink,
                     true,

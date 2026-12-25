@@ -240,7 +240,7 @@ pub fn make_font(height_px: i32, weight: i32, face: &str) -> HGDIOBJ {
     let face_w = wide(face);
     let hfont = unsafe {
         CreateFontW(
-            -height_px.max(8),
+            -height_px.max(10),
             0,
             0,
             0,
@@ -251,7 +251,7 @@ pub fn make_font(height_px: i32, weight: i32, face: &str) -> HGDIOBJ {
             windows::Win32::Graphics::Gdi::DEFAULT_CHARSET,
             windows::Win32::Graphics::Gdi::OUT_DEFAULT_PRECIS,
             windows::Win32::Graphics::Gdi::CLIP_DEFAULT_PRECIS,
-            windows::Win32::Graphics::Gdi::ANTIALIASED_QUALITY,
+            windows::Win32::Graphics::Gdi::FONT_QUALITY(windows::Win32::Graphics::Gdi::CLEARTYPE_NATURAL_QUALITY as u8),
             0,
             PCWSTR(face_w.as_ptr()),
         )
@@ -269,8 +269,8 @@ pub fn font_weight(name: &str) -> i32 {
 }
 
 /// Draw crisp anti-aliased text onto a premultiplied BGRA `Canvas` by rendering
-/// white-on-black into a temporary DIB and using luminance as alpha coverage.
-/// Guarantees clean per-pixel transparency on `UpdateLayeredWindow`.
+/// white-on-black into a temporary DIB and converting sRGB luminance to
+/// perceptual coverage so fonts are rich and never look thin or pale.
 #[allow(clippy::too_many_arguments)]
 pub fn draw_text_alpha(
     canvas: &mut Canvas,
@@ -308,8 +308,8 @@ pub fn draw_text_alpha(
             bottom: max_h,
         };
         DrawTextW(dc, &mut text_w, &mut calc, flags | DT_CALCRECT);
-        let tw = (calc.right - calc.left).clamp(1, max_w);
-        let th = (calc.bottom - calc.top).clamp(1, max_h);
+        let tw = (calc.right - calc.left + 2).clamp(1, max_w);
+        let th = (calc.bottom - calc.top + 2).clamp(1, max_h);
 
         let bmi = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -344,9 +344,10 @@ pub fn draw_text_alpha(
             for row in 0..th {
                 for col in 0..tw {
                     let i = ((row as usize) * (tw as usize) + (col as usize)) * 4;
-                    let lum = (src[i] as u16).max(src[i + 1] as u16).max(src[i + 2] as u16) as f64 / 255.0;
-                    if lum > 0.01 {
-                        canvas.blend_px(x + col, y + row, color, lum);
+                    let raw = (src[i] as f64 + src[i + 1] as f64 + src[i + 2] as f64) / (3.0 * 255.0);
+                    if raw > 0.01 {
+                        let cov = raw.powf(0.45);
+                        canvas.blend_px(x + col, y + row, color, cov);
                     }
                 }
             }

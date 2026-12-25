@@ -40,16 +40,16 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CBS_DROPDOWNLIST, CallWindowProcW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_WNDPROC, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HTCAPTION, ICONINFO, IDC_ARROW,
-    IDC_HAND, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO, MF_CHECKED, MF_SEPARATOR,
-    MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN,
-    SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow,
-    SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU,
-    WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HTCAPTION, ICON_BIG, ICON_SMALL,
+    ICONINFO, IDC_ARROW, IDC_HAND, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO,
+    MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
+    RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
+    SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
+    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
+    WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -88,8 +88,8 @@ const ID_SET_OVERLAY: usize = 3004;
 const ID_SET_SAVE: usize = 3005;
 const ID_SET_CANCEL: usize = 3006;
 
-const POPOVER_W: f64 = 372.0;
-const POPOVER_H: f64 = 580.0;
+const POPOVER_W: f64 = 388.0;
+const POPOVER_H: f64 = 606.0;
 
 #[derive(Debug, Clone)]
 enum WorkerCmd {
@@ -187,6 +187,7 @@ struct AppState {
     last_edit_rect: (i32, i32, i32, i32),
     last_popover_paint: Instant,
     tray_icon: HICON,
+    small_icon: HICON,
     show_msg: u32,
     start: Instant,
     dpi_scale: f64,
@@ -375,7 +376,7 @@ fn run_gui_inner() -> Result<(), String> {
         .map_err(|e| format!("edit box: {e}"))?
     };
 
-    let edit_font = make_font((14.0 * scale).round() as i32, font_weight("normal"), "Segoe UI");
+    let edit_font = make_font((15.5 * scale).round() as i32, font_weight("normal"), "Segoe UI");
     let cue = wide("Ask Freefall to do something");
     unsafe {
         SendMessageW(
@@ -401,8 +402,23 @@ fn run_gui_inner() -> Result<(), String> {
 
     let edit_brush = unsafe { CreateSolidBrush(COLORREF(palette.surface_sunken.to_colorref())) };
 
-    // System tray icon with custom Drop mark.
+    // System tray & window icons using the default Freefall favicon.
     let tray_icon = create_drop_hicon(32)?;
+    let small_icon = create_drop_hicon(16)?;
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(tray_icon.0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(small_icon.0 as isize)),
+        );
+    }
     add_tray_icon(hwnd, tray_icon);
 
     let cfg_path = gui_config::default_config_path();
@@ -438,6 +454,7 @@ fn run_gui_inner() -> Result<(), String> {
             last_edit_rect: init_edit_rect,
             last_popover_paint: Instant::now(),
             tray_icon,
+            small_icon,
             show_msg,
             start: Instant::now(),
             dpi_scale: scale,
@@ -492,6 +509,7 @@ fn run_gui_inner() -> Result<(), String> {
             }
             unsafe {
                 let _ = DestroyIcon(st.tray_icon);
+                let _ = DestroyIcon(st.small_icon);
                 let _ = DeleteObject(st.edit_font);
                 let _ = DeleteObject(HGDIOBJ(st.edit_brush.0));
                 let _ = DeleteObject(HGDIOBJ(st.surface_brush.0));
@@ -591,8 +609,8 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     // ---------------- Header (DropMark + Freefall + status + gear + hide)
     canvas.draw_drop(
         pad - 2.0 * s,
-        11.0 * s,
-        22.0 * s,
+        10.0 * s,
+        24.0 * s,
         st.buddy_state,
         &p,
         0.0,
@@ -602,11 +620,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     draw_text_alpha(
         &mut canvas,
         "Freefall",
-        (pad + 24.0 * s) as i32,
-        sc(13.0),
-        sc(120.0),
-        sc(24.0),
-        sc(14.5),
+        (pad + 27.0 * s) as i32,
+        sc(11.5),
+        sc(130.0),
+        sc(26.0),
+        sc(17.0),
         font_weight("semibold"),
         p.ink,
         false,
@@ -620,11 +638,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             other => (other.word(), other.dot_color(&p)),
         },
     };
-    let (slw, slh) = measure_text(status_label, sc(140.0), sc(11.5), font_weight("medium"), false);
+    let (slw, slh) = measure_text(status_label, sc(140.0), sc(13.0), font_weight("medium"), false);
     let hide_x = w as f64 - pad - 24.0 * s;
     let gear_x = hide_x - 28.0 * s;
     let status_right = gear_x - 10.0 * s;
-    canvas.fill_circle(status_right - slw as f64 - 8.0 * s, 22.0 * s, 3.2 * s, status_col);
+    canvas.fill_circle(status_right - slw as f64 - 8.0 * s, 22.0 * s, 3.5 * s, status_col);
     draw_text_alpha(
         &mut canvas,
         status_label,
@@ -632,24 +650,24 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         (22.0 * s - slh as f64 * 0.5) as i32,
         slw + 4,
         slh + 4,
-        sc(11.5),
+        sc(13.0),
         font_weight("medium"),
         p.ink2,
         false,
     );
-    canvas.draw_gear(gear_x + 12.0 * s, 22.0 * s, 7.2 * s, p.ink2);
-    canvas.draw_line(hide_x + 6.0 * s, 22.0 * s, hide_x + 18.0 * s, 22.0 * s, 1.8 * s, p.ink2);
+    canvas.draw_gear(gear_x + 12.0 * s, 22.0 * s, 7.5 * s, p.ink2);
+    canvas.draw_line(hide_x + 6.0 * s, 22.0 * s, hide_x + 18.0 * s, 22.0 * s, 2.0 * s, p.ink2);
     hits.settings_btn = Some(rect_f(gear_x, 10.0 * s, 24.0 * s, 24.0 * s));
     hits.hide_btn = Some(rect_f(hide_x, 10.0 * s, 24.0 * s, 24.0 * s));
 
     // ---------------- Sending / missing-key banner
-    let mut y = 44.0 * s;
+    let mut y = 46.0 * s;
     let missing_key = st.cfg.env_key_for_provider().filter(|k| get_env(k).is_none());
     if let BrainStatus::Error(err) = &st.brain_status {
         let short: String = err.chars().take(72).collect();
-        let bh = 38.0 * s;
+        let bh = 40.0 * s;
         canvas.fill_round_rect(pad, y, inner_w, bh, 8.0 * s, p.surface_sunken);
-        canvas.stroke_round_rect(pad, y, inner_w, bh, 8.0 * s, 1.0, p.cutaway.with_alpha(170));
+        canvas.stroke_round_rect(pad, y, inner_w, bh, 8.0 * s, 1.0, p.cutaway.with_alpha(190));
         draw_text_alpha(
             &mut canvas,
             &short,
@@ -657,7 +675,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (y + 6.0 * s) as i32,
             (inner_w - 64.0 * s) as i32,
             (bh - 10.0 * s) as i32,
-            sc(11.0),
+            sc(12.5),
             font_weight("normal"),
             p.ink2,
             true,
@@ -669,46 +687,46 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             rbx as i32,
             (y + 11.0 * s) as i32,
             sc(46.0),
-            sc(20.0),
-            sc(11.5),
+            sc(22.0),
+            sc(13.0),
             font_weight("semibold"),
             p.canopy,
             false,
         );
-        hits.retry_btn = Some(rect_f(rbx - 4.0 * s, y + 4.0 * s, 50.0 * s, 28.0 * s));
+        hits.retry_btn = Some(rect_f(rbx - 4.0 * s, y + 4.0 * s, 50.0 * s, 30.0 * s));
         y += bh + 8.0 * s;
     } else if let Some(key_name) = missing_key {
-        let bh = 34.0 * s;
+        let bh = 36.0 * s;
         canvas.fill_round_rect(pad, y, inner_w, bh, 8.0 * s, p.surface_sunken);
-        canvas.stroke_round_rect(pad, y, inner_w, bh, 8.0 * s, 1.0, p.hold.with_alpha(160));
+        canvas.stroke_round_rect(pad, y, inner_w, bh, 8.0 * s, 1.0, p.hold.with_alpha(190));
         draw_text_alpha(
             &mut canvas,
             &format!("{key_name} not set"),
             (pad + 10.0 * s) as i32,
-            (y + 10.0 * s) as i32,
-            (inner_w - 92.0 * s) as i32,
-            sc(20.0),
-            sc(11.5),
+            (y + 9.0 * s) as i32,
+            (inner_w - 94.0 * s) as i32,
+            sc(22.0),
+            sc(13.0),
             font_weight("medium"),
             p.ink,
             false,
         );
-        let abx = pad + inner_w - 78.0 * s;
-        canvas.fill_round_rect(abx, y + 6.0 * s, 72.0 * s, 22.0 * s, 6.0 * s, p.canopy);
-        let (akw, akh) = measure_text("Add Key", sc(72.0), sc(11.0), font_weight("semibold"), false);
+        let abx = pad + inner_w - 82.0 * s;
+        canvas.fill_round_rect(abx, y + 6.0 * s, 76.0 * s, 24.0 * s, 6.0 * s, p.canopy);
+        let (akw, akh) = measure_text("Add Key", sc(76.0), sc(12.5), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Add Key",
-            (abx + (72.0 * s - akw as f64) * 0.5) as i32,
-            (y + 6.0 * s + (22.0 * s - akh as f64) * 0.5) as i32,
+            (abx + (76.0 * s - akw as f64) * 0.5) as i32,
+            (y + 6.0 * s + (24.0 * s - akh as f64) * 0.5) as i32,
             akw + 4,
             akh + 4,
-            sc(11.0),
+            sc(12.5),
             font_weight("semibold"),
             Color::rgba(255, 255, 255, 255),
             false,
         );
-        hits.add_key_btn = Some(rect_f(abx, y + 6.0 * s, 72.0 * s, 22.0 * s));
+        hits.add_key_btn = Some(rect_f(abx, y + 6.0 * s, 76.0 * s, 24.0 * s));
         y += bh + 8.0 * s;
     } else {
         let scope_txt = match &st.cfg.private_app {
@@ -716,33 +734,33 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             None => "Full screen (display 1)".into(),
         };
         let line = format!("{scope_txt} · {}", st.cfg.provider_label());
-        canvas.fill_circle(pad + 4.0 * s, y + 8.0 * s, 3.0 * s, p.canopy);
+        canvas.fill_circle(pad + 4.0 * s, y + 8.5 * s, 3.2 * s, p.canopy);
         draw_text_alpha(
             &mut canvas,
             &line,
-            (pad + 12.0 * s) as i32,
+            (pad + 13.0 * s) as i32,
             y as i32,
-            (inner_w - 14.0 * s) as i32,
-            sc(20.0),
-            sc(11.5),
+            (inner_w - 15.0 * s) as i32,
+            sc(22.0),
+            sc(12.5),
             font_weight("normal"),
             p.ink2,
             false,
         );
-        y += 22.0 * s;
+        y += 23.0 * s;
     }
 
     // ---------------- Ask input box + native EDIT target rect (moved outside WM_PAINT!) + Send/Stop button
-    let field_h = 40.0 * s;
-    canvas.fill_round_rect(pad, y, inner_w, field_h, 9.0 * s, p.surface_sunken);
-    canvas.stroke_round_rect(pad, y, inner_w, field_h, 9.0 * s, 1.2, p.canopy.with_alpha(150));
+    let field_h = 44.0 * s;
+    canvas.fill_round_rect(pad, y, inner_w, field_h, 10.0 * s, p.surface_sunken);
+    canvas.stroke_round_rect(pad, y, inner_w, field_h, 10.0 * s, 1.4, p.canopy.with_alpha(190));
 
-    let send_cx = pad + inner_w - 20.0 * s;
+    let send_cx = pad + inner_w - 22.0 * s;
     let send_cy = y + field_h * 0.5;
     let busy = st.active_task.is_some();
-    canvas.fill_circle(send_cx, send_cy, 13.0 * s, if busy { p.cutaway } else { p.canopy });
+    canvas.fill_circle(send_cx, send_cy, 14.0 * s, if busy { p.cutaway } else { p.canopy });
     if busy {
-        let sq = 8.0 * s;
+        let sq = 8.5 * s;
         canvas.fill_round_rect(
             send_cx - sq * 0.5,
             send_cy - sq * 0.5,
@@ -754,40 +772,40 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     } else {
         // Upward arrow glyph matching macOS send button.
         let white = Color::rgba(255, 255, 255, 255);
-        canvas.draw_line(send_cx, send_cy + 5.0 * s, send_cx, send_cy - 5.0 * s, 2.0 * s, white);
+        canvas.draw_line(send_cx, send_cy + 5.5 * s, send_cx, send_cy - 5.5 * s, 2.2 * s, white);
         canvas.draw_line(
             send_cx,
-            send_cy - 5.0 * s,
-            send_cx - 4.0 * s,
-            send_cy - 1.0 * s,
-            2.0 * s,
+            send_cy - 5.5 * s,
+            send_cx - 4.2 * s,
+            send_cy - 1.2 * s,
+            2.2 * s,
             white,
         );
         canvas.draw_line(
             send_cx,
-            send_cy - 5.0 * s,
-            send_cx + 4.0 * s,
-            send_cy - 1.0 * s,
-            2.0 * s,
+            send_cy - 5.5 * s,
+            send_cx + 4.2 * s,
+            send_cy - 1.2 * s,
+            2.2 * s,
             white,
         );
     }
-    hits.send_btn = Some(rect_f(send_cx - 15.0 * s, send_cy - 15.0 * s, 30.0 * s, 30.0 * s));
+    hits.send_btn = Some(rect_f(send_cx - 16.0 * s, send_cy - 16.0 * s, 32.0 * s, 32.0 * s));
 
     let edit_rect = (
         (pad + 12.0 * s) as i32,
-        (y + 10.0 * s) as i32,
-        (inner_w - 52.0 * s).max(40.0) as i32,
-        (22.0 * s).max(16.0) as i32,
+        (y + 11.0 * s) as i32,
+        (inner_w - 54.0 * s).max(40.0) as i32,
+        (22.0 * s).max(18.0) as i32,
     );
     y += field_h + 10.0 * s;
 
     // ---------------- Mode segmented control
-    let seg_h = 30.0 * s;
+    let seg_h = 34.0 * s;
     let seg_w = inner_w / 3.0;
     let active_mode = st.cfg.parsed_mode();
     canvas.fill_round_rect(pad, y, inner_w, seg_h, 8.0 * s, p.surface_sunken);
-    canvas.stroke_round_rect(pad, y, inner_w, seg_h, 8.0 * s, 1.0, p.hairline);
+    canvas.stroke_round_rect(pad, y, inner_w, seg_h, 8.0 * s, 1.0, p.hairline_strong);
 
     let modes = [
         (Mode::DryRun, "Dry run", 0),
@@ -799,16 +817,16 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         let selected = active_mode == m;
         if selected {
             let bg = if m == Mode::Drive { p.canopy } else { p.surface };
-            canvas.fill_round_rect(sx + 2.0 * s, y + 2.0 * s, seg_w - 4.0 * s, seg_h - 4.0 * s, 6.0 * s, bg);
+            canvas.fill_round_rect(sx + 2.5 * s, y + 2.5 * s, seg_w - 5.0 * s, seg_h - 5.0 * s, 6.0 * s, bg);
             if m != Mode::Drive {
                 canvas.stroke_round_rect(
-                    sx + 2.0 * s,
-                    y + 2.0 * s,
-                    seg_w - 4.0 * s,
-                    seg_h - 4.0 * s,
+                    sx + 2.5 * s,
+                    y + 2.5 * s,
+                    seg_w - 5.0 * s,
+                    seg_h - 5.0 * s,
                     6.0 * s,
-                    0.8,
-                    p.hairline_strong,
+                    1.1,
+                    p.canopy.with_alpha(175),
                 );
             }
         }
@@ -822,7 +840,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         let (lw, lh) = measure_text(
             label,
             seg_w as i32,
-            sc(12.0),
+            sc(13.5),
             font_weight(if selected { "semibold" } else { "medium" }),
             false,
         );
@@ -833,7 +851,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (y + (seg_h - lh as f64) * 0.5) as i32,
             lw + 4,
             lh + 4,
-            sc(12.0),
+            sc(13.5),
             font_weight(if selected { "semibold" } else { "medium" }),
             tc,
             false,
@@ -846,7 +864,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             Mode::Guide => {}
         }
     }
-    y += seg_h + 6.0 * s;
+    y += seg_h + 7.0 * s;
 
     draw_text_alpha(
         &mut canvas,
@@ -854,15 +872,15 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         pad as i32,
         y as i32,
         inner_w as i32,
-        sc(26.0),
-        sc(11.0),
+        sc(28.0),
+        sc(12.5),
         font_weight("normal"),
         p.ink2,
         true,
     );
-    y += 22.0 * s;
+    y += 23.0 * s;
 
-    let footer_h = 38.0 * s;
+    let footer_h = 40.0 * s;
     let body_bottom = h as f64 - footer_h;
 
     // Divider line.
@@ -875,13 +893,13 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         let rem = conf.remaining(now);
         let secs = rem.ceil() as u64;
         let frac = if conf.total > 0.0 { rem / conf.total } else { 0.0 };
-        let ch = 84.0 * s;
+        let ch = 88.0 * s;
         canvas.fill_round_rect(pad, y, inner_w, ch, 10.0 * s, p.surface_sunken);
-        canvas.stroke_round_rect(pad, y, inner_w, ch, 10.0 * s, 1.2, p.hold);
-        canvas.stroke_circle(pad + 20.0 * s, y + 26.0 * s, 11.0 * s, 2.4 * s, p.hairline_strong);
-        canvas.stroke_arc(pad + 20.0 * s, y + 26.0 * s, 11.0 * s, 2.4 * s, frac, p.hold);
+        canvas.stroke_round_rect(pad, y, inner_w, ch, 10.0 * s, 1.3, p.hold);
+        canvas.stroke_circle(pad + 20.0 * s, y + 26.0 * s, 11.5 * s, 2.4 * s, p.hairline_strong);
+        canvas.stroke_arc(pad + 20.0 * s, y + 26.0 * s, 11.5 * s, 2.4 * s, frac, p.hold);
         let ss = secs.to_string();
-        let (nw, nh) = measure_text(&ss, sc(30.0), sc(10.5), font_weight("bold"), false);
+        let (nw, nh) = measure_text(&ss, sc(30.0), sc(12.0), font_weight("bold"), false);
         draw_text_alpha(
             &mut canvas,
             &ss,
@@ -889,7 +907,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (y + 26.0 * s - nh as f64 * 0.5) as i32,
             nw + 4,
             nh + 4,
-            sc(10.5),
+            sc(12.0),
             font_weight("bold"),
             p.ink,
             false,
@@ -897,21 +915,21 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         draw_text_alpha(
             &mut canvas,
             &conf.summary,
-            (pad + 40.0 * s) as i32,
-            (y + 12.0 * s) as i32,
-            (inner_w - 50.0 * s) as i32,
-            sc(34.0),
-            sc(12.0),
+            (pad + 42.0 * s) as i32,
+            (y + 11.0 * s) as i32,
+            (inner_w - 52.0 * s) as i32,
+            sc(36.0),
+            sc(13.5),
             font_weight("semibold"),
             p.ink,
             true,
         );
 
-        let bw = 72.0 * s;
-        let bh = 26.0 * s;
+        let bw = 78.0 * s;
+        let bh = 28.0 * s;
         let by = y + ch - bh - 10.0 * s;
         canvas.fill_round_rect(pad + 12.0 * s, by, bw, bh, 6.0 * s, p.ink);
-        let (cw, cth) = measure_text("Cancel", sc(72.0), sc(11.5), font_weight("semibold"), false);
+        let (cw, cth) = measure_text("Cancel", sc(78.0), sc(13.0), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Cancel",
@@ -919,14 +937,14 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (by + (bh - cth as f64) * 0.5) as i32,
             cw + 4,
             cth + 4,
-            sc(11.5),
+            sc(13.0),
             font_weight("semibold"),
             p.surface,
             false,
         );
         let apx = pad + 12.0 * s + bw + 8.0 * s;
         canvas.fill_round_rect(apx, by, bw, bh, 6.0 * s, p.canopy);
-        let (aw, ath) = measure_text("Approve", sc(72.0), sc(11.5), font_weight("semibold"), false);
+        let (aw, ath) = measure_text("Approve", sc(78.0), sc(13.0), font_weight("semibold"), false);
         draw_text_alpha(
             &mut canvas,
             "Approve",
@@ -934,7 +952,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (by + (bh - ath as f64) * 0.5) as i32,
             aw + 4,
             ath + 4,
-            sc(11.5),
+            sc(13.0),
             font_weight("semibold"),
             Color::rgba(255, 255, 255, 255),
             false,
@@ -947,13 +965,13 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     // ---------------- Answer / Problem Card
     if let Some(ans) = &st.answer {
         let max_tw = (inner_w - 20.0 * s) as i32;
-        let (_, th) = measure_text(ans, max_tw, sc(12.5), font_weight("normal"), true);
-        let text_h = (th as f64).min(88.0 * s);
-        let ch = 26.0 * s + text_h + 36.0 * s;
+        let (_, th) = measure_text(ans, max_tw, sc(13.5), font_weight("normal"), true);
+        let text_h = (th as f64).min(92.0 * s);
+        let ch = 28.0 * s + text_h + 38.0 * s;
         if y + ch < body_bottom + 40.0 * s {
             canvas.fill_round_rect(pad, y, inner_w, ch, 10.0 * s, p.surface_sunken);
             if st.answer_is_problem {
-                canvas.stroke_round_rect(pad, y, inner_w, ch, 10.0 * s, 1.0, p.cutaway.with_alpha(150));
+                canvas.stroke_round_rect(pad, y, inner_w, ch, 10.0 * s, 1.1, p.cutaway.with_alpha(180));
             }
             let heading = if st.answer_is_problem {
                 "WHAT HAPPENED"
@@ -966,8 +984,8 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
                 (pad + 10.0 * s) as i32,
                 (y + 8.0 * s) as i32,
                 sc(160.0),
-                sc(16.0),
-                sc(10.0),
+                sc(18.0),
+                sc(11.5),
                 font_weight("semibold"),
                 p.ink3,
                 false,
@@ -975,76 +993,76 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             draw_text_alpha(
                 &mut canvas,
                 "Dismiss",
-                (pad + inner_w - 54.0 * s) as i32,
+                (pad + inner_w - 58.0 * s) as i32,
                 (y + 7.0 * s) as i32,
-                sc(52.0),
-                sc(18.0),
-                sc(11.0),
+                sc(54.0),
+                sc(20.0),
+                sc(12.5),
                 font_weight("medium"),
                 p.ink2,
                 false,
             );
-            hits.ans_dismiss = Some(rect_f(pad + inner_w - 56.0 * s, y + 4.0 * s, 52.0 * s, 20.0 * s));
+            hits.ans_dismiss = Some(rect_f(pad + inner_w - 60.0 * s, y + 4.0 * s, 56.0 * s, 22.0 * s));
 
             draw_text_alpha(
                 &mut canvas,
                 ans,
                 (pad + 10.0 * s) as i32,
-                (y + 24.0 * s) as i32,
+                (y + 25.0 * s) as i32,
                 max_tw,
                 text_h as i32 + 4,
-                sc(12.5),
+                sc(13.5),
                 font_weight("normal"),
                 p.ink,
                 true,
             );
 
-            let by = y + ch - 29.0 * s;
-            let bh = 22.0 * s;
-            canvas.fill_round_rect(pad + 10.0 * s, by, 52.0 * s, bh, 5.0 * s, p.surface);
-            canvas.stroke_round_rect(pad + 10.0 * s, by, 52.0 * s, bh, 5.0 * s, 0.8, p.hairline_strong);
-            let (cpw, cph) = measure_text("Copy", sc(52.0), sc(11.0), font_weight("medium"), false);
+            let by = y + ch - 31.0 * s;
+            let bh = 24.0 * s;
+            canvas.fill_round_rect(pad + 10.0 * s, by, 56.0 * s, bh, 5.0 * s, p.surface);
+            canvas.stroke_round_rect(pad + 10.0 * s, by, 56.0 * s, bh, 5.0 * s, 0.9, p.hairline_strong);
+            let (cpw, cph) = measure_text("Copy", sc(56.0), sc(12.5), font_weight("medium"), false);
             draw_text_alpha(
                 &mut canvas,
                 "Copy",
-                (pad + 10.0 * s + (52.0 * s - cpw as f64) * 0.5) as i32,
+                (pad + 10.0 * s + (56.0 * s - cpw as f64) * 0.5) as i32,
                 (by + (bh - cph as f64) * 0.5) as i32,
                 cpw + 4,
                 cph + 4,
-                sc(11.0),
+                sc(12.5),
                 font_weight("medium"),
                 p.ink,
                 false,
             );
-            hits.ans_copy = Some(rect_f(pad + 10.0 * s, by, 52.0 * s, bh));
+            hits.ans_copy = Some(rect_f(pad + 10.0 * s, by, 56.0 * s, bh));
 
             if !st.answer_is_problem {
-                canvas.fill_round_rect(pad + 68.0 * s, by, 54.0 * s, bh, 5.0 * s, p.surface);
-                canvas.stroke_round_rect(pad + 68.0 * s, by, 54.0 * s, bh, 5.0 * s, 0.8, p.hairline_strong);
-                let (inw, inh) = measure_text("Insert", sc(54.0), sc(11.0), font_weight("medium"), false);
+                canvas.fill_round_rect(pad + 72.0 * s, by, 58.0 * s, bh, 5.0 * s, p.surface);
+                canvas.stroke_round_rect(pad + 72.0 * s, by, 58.0 * s, bh, 5.0 * s, 0.9, p.hairline_strong);
+                let (inw, inh) = measure_text("Insert", sc(58.0), sc(12.5), font_weight("medium"), false);
                 draw_text_alpha(
                     &mut canvas,
                     "Insert",
-                    (pad + 68.0 * s + (54.0 * s - inw as f64) * 0.5) as i32,
+                    (pad + 72.0 * s + (58.0 * s - inw as f64) * 0.5) as i32,
                     (by + (bh - inh as f64) * 0.5) as i32,
                     inw + 4,
                     inh + 4,
-                    sc(11.0),
+                    sc(12.5),
                     font_weight("medium"),
                     p.ink,
                     false,
                 );
-                hits.ans_insert = Some(rect_f(pad + 68.0 * s, by, 54.0 * s, bh));
+                hits.ans_insert = Some(rect_f(pad + 72.0 * s, by, 58.0 * s, bh));
             }
             if let Some(note) = &st.answer_note {
                 draw_text_alpha(
                     &mut canvas,
                     note,
-                    (pad + 132.0 * s) as i32,
+                    (pad + 138.0 * s) as i32,
                     (by + 4.0 * s) as i32,
                     sc(120.0),
-                    sc(18.0),
-                    sc(10.5),
+                    sc(20.0),
+                    sc(12.0),
                     font_weight("normal"),
                     p.landed,
                     false,
@@ -1060,7 +1078,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         let max_steps = 5;
         let shown: Vec<&TaskStep> = task.steps.iter().rev().take(max_steps).collect();
         let shown_len = shown.len().max(1);
-        let ch = 36.0 * s + shown_len as f64 * 22.0 * s + 10.0 * s;
+        let ch = 38.0 * s + shown_len as f64 * 24.0 * s + 10.0 * s;
         canvas.fill_round_rect(pad, y, inner_w, ch, 10.0 * s, p.surface_sunken);
         draw_text_alpha(
             &mut canvas,
@@ -1069,7 +1087,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             (y + 8.0 * s) as i32,
             sc(50.0),
             sc(18.0),
-            sc(10.0),
+            sc(11.5),
             font_weight("semibold"),
             p.canopy,
             false,
@@ -1078,59 +1096,59 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         draw_text_alpha(
             &mut canvas,
             &el_str,
-            (pad + inner_w - 102.0 * s) as i32,
+            (pad + inner_w - 106.0 * s) as i32,
             (y + 8.0 * s) as i32,
             sc(44.0),
             sc(18.0),
-            sc(11.0),
+            sc(12.5),
             font_weight("medium"),
             p.ink2,
             false,
         );
         // Stop capsule.
-        let sbx = pad + inner_w - 56.0 * s;
-        canvas.fill_round_rect(sbx, y + 6.0 * s, 48.0 * s, 20.0 * s, 10.0 * s, p.surface);
-        canvas.stroke_round_rect(sbx, y + 6.0 * s, 48.0 * s, 20.0 * s, 10.0 * s, 0.8, p.hairline_strong);
-        canvas.fill_round_rect(sbx + 8.0 * s, y + 12.5 * s, 7.0 * s, 7.0 * s, 1.5 * s, p.cutaway);
+        let sbx = pad + inner_w - 58.0 * s;
+        canvas.fill_round_rect(sbx, y + 6.0 * s, 50.0 * s, 22.0 * s, 11.0 * s, p.surface);
+        canvas.stroke_round_rect(sbx, y + 6.0 * s, 50.0 * s, 22.0 * s, 11.0 * s, 0.9, p.hairline_strong);
+        canvas.fill_round_rect(sbx + 8.0 * s, y + 13.5 * s, 7.0 * s, 7.0 * s, 1.5 * s, p.cutaway);
         draw_text_alpha(
             &mut canvas,
             "Stop",
             (sbx + 19.0 * s) as i32,
-            (y + 8.5 * s) as i32,
+            (y + 9.0 * s) as i32,
             sc(30.0),
             sc(18.0),
-            sc(10.5),
-            font_weight("semibold"),
-            p.ink,
-            false,
-        );
-        hits.stop_btn = Some(rect_f(sbx, y + 6.0 * s, 48.0 * s, 20.0 * s));
-
-        draw_text_alpha(
-            &mut canvas,
-            &task.title,
-            (pad + 42.0 * s) as i32,
-            (y + 7.5 * s) as i32,
-            (inner_w - 150.0 * s) as i32,
-            sc(20.0),
             sc(12.0),
             font_weight("semibold"),
             p.ink,
             false,
         );
+        hits.stop_btn = Some(rect_f(sbx, y + 6.0 * s, 50.0 * s, 22.0 * s));
 
-        let mut sy = y + 32.0 * s;
+        draw_text_alpha(
+            &mut canvas,
+            &task.title,
+            (pad + 44.0 * s) as i32,
+            (y + 7.5 * s) as i32,
+            (inner_w - 154.0 * s) as i32,
+            sc(22.0),
+            sc(13.5),
+            font_weight("semibold"),
+            p.ink,
+            false,
+        );
+
+        let mut sy = y + 34.0 * s;
         if task.steps.is_empty() {
             let dot_col = p.canopy;
-            canvas.stroke_arc(pad + 17.0 * s, sy + 9.0 * s, 5.0 * s, 1.8 * s, 0.72, dot_col);
+            canvas.stroke_arc(pad + 17.0 * s, sy + 10.0 * s, 5.2 * s, 1.8 * s, 0.72, dot_col);
             draw_text_alpha(
                 &mut canvas,
                 "Thinking…",
                 (pad + 30.0 * s) as i32,
                 (sy + 1.0 * s) as i32,
                 (inner_w - 40.0 * s) as i32,
-                sc(20.0),
-                sc(11.5),
+                sc(22.0),
+                sc(13.0),
                 font_weight("normal"),
                 p.ink2,
                 false,
@@ -1138,7 +1156,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         } else {
             for step in shown.into_iter().rev() {
                 let cx = pad + 17.0 * s;
-                let cy = sy + 9.0 * s;
+                let cy = sy + 10.0 * s;
                 match step.status {
                     StepStatus::Done => {
                         canvas.fill_circle(cx, cy, 5.5 * s, p.landed);
@@ -1179,8 +1197,8 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
                     (pad + 30.0 * s) as i32,
                     (sy + 1.0 * s) as i32,
                     (inner_w - 40.0 * s) as i32,
-                    sc(20.0),
-                    sc(11.5),
+                    sc(22.0),
+                    sc(13.0),
                     font_weight("normal"),
                     if step.status == StepStatus::Failed {
                         p.cutaway
@@ -1189,7 +1207,7 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
                     },
                     false,
                 );
-                sy += 22.0 * s;
+                sy += 24.0 * s;
             }
         }
         y += ch + 10.0 * s;
@@ -1203,12 +1221,12 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         y as i32,
         sc(80.0),
         sc(18.0),
-        sc(10.0),
+        sc(11.5),
         font_weight("semibold"),
         p.ink3,
         false,
     );
-    y += 18.0 * s;
+    y += 20.0 * s;
     if st.cfg.recent.is_empty() {
         draw_text_alpha(
             &mut canvas,
@@ -1216,8 +1234,8 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
             pad as i32,
             (y + 4.0 * s) as i32,
             inner_w as i32,
-            sc(36.0),
-            sc(11.5),
+            sc(40.0),
+            sc(13.0),
             font_weight("normal"),
             p.ink2,
             true,
@@ -1225,20 +1243,20 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     } else {
         let mut ry = y - st.scroll_y as f64;
         for item in &st.cfg.recent {
-            let rh = 42.0 * s;
+            let rh = 48.0 * s;
             if ry >= y - 1.0 && ry + rh <= body_bottom + 4.0 {
-                let row_r = rect_f(pad, ry, inner_w, rh - 4.0 * s);
-                canvas.fill_round_rect(pad, ry, inner_w, rh - 4.0 * s, 8.0 * s, p.surface_sunken);
+                let row_r = rect_f(pad, ry, inner_w, rh - 5.0 * s);
+                canvas.fill_round_rect(pad, ry, inner_w, rh - 5.0 * s, 8.0 * s, p.surface_sunken);
                 let dot = if item.landed { p.landed } else { p.cutaway };
-                canvas.fill_circle(pad + 12.0 * s, ry + 13.0 * s, 3.6 * s, dot);
+                canvas.fill_circle(pad + 12.0 * s, ry + 14.5 * s, 3.8 * s, dot);
                 draw_text_alpha(
                     &mut canvas,
                     &item.title,
-                    (pad + 22.0 * s) as i32,
+                    (pad + 23.0 * s) as i32,
                     (ry + 5.0 * s) as i32,
-                    (inner_w - 86.0 * s) as i32,
-                    sc(18.0),
-                    sc(12.0),
+                    (inner_w - 92.0 * s) as i32,
+                    sc(20.0),
+                    sc(13.5),
                     font_weight("medium"),
                     p.ink,
                     false,
@@ -1247,11 +1265,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
                 draw_text_alpha(
                     &mut canvas,
                     &meta,
-                    (pad + inner_w - 64.0 * s) as i32,
+                    (pad + inner_w - 68.0 * s) as i32,
                     (ry + 6.0 * s) as i32,
-                    sc(60.0),
-                    sc(16.0),
-                    sc(10.0),
+                    sc(64.0),
+                    sc(18.0),
+                    sc(11.5),
                     font_weight("normal"),
                     p.ink3,
                     false,
@@ -1260,11 +1278,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
                     draw_text_alpha(
                         &mut canvas,
                         &item.summary,
-                        (pad + 22.0 * s) as i32,
-                        (ry + 21.0 * s) as i32,
-                        (inner_w - 32.0 * s) as i32,
-                        sc(16.0),
-                        sc(10.5),
+                        (pad + 23.0 * s) as i32,
+                        (ry + 24.0 * s) as i32,
+                        (inner_w - 34.0 * s) as i32,
+                        sc(18.0),
+                        sc(12.0),
                         font_weight("normal"),
                         p.ink2,
                         false,
@@ -1285,9 +1303,9 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
         "Clear",
         pad as i32,
         fy as i32,
-        sc(46.0),
-        sc(20.0),
-        sc(11.5),
+        sc(48.0),
+        sc(22.0),
+        sc(13.0),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1295,11 +1313,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     draw_text_alpha(
         &mut canvas,
         "Settings",
-        (pad + 48.0 * s) as i32,
+        (pad + 50.0 * s) as i32,
         fy as i32,
-        sc(60.0),
-        sc(20.0),
-        sc(11.5),
+        sc(64.0),
+        sc(22.0),
+        sc(13.0),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1307,11 +1325,11 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     draw_text_alpha(
         &mut canvas,
         "Restart Brain",
-        (pad + 114.0 * s) as i32,
+        (pad + 120.0 * s) as i32,
         fy as i32,
-        sc(96.0),
-        sc(20.0),
-        sc(11.5),
+        sc(102.0),
+        sc(22.0),
+        sc(13.0),
         font_weight("medium"),
         p.ink2,
         false,
@@ -1319,20 +1337,20 @@ fn paint_popover(st: &mut AppState) -> (i32, i32, i32, i32) {
     draw_text_alpha(
         &mut canvas,
         "Quit",
-        (w as f64 - pad - 30.0 * s) as i32,
+        (w as f64 - pad - 32.0 * s) as i32,
         fy as i32,
-        sc(36.0),
-        sc(20.0),
-        sc(11.5),
+        sc(38.0),
+        sc(22.0),
+        sc(13.0),
         font_weight("medium"),
         p.ink2,
         false,
     );
 
-    hits.footer_clear = Some(rect_f(pad - 2.0, body_bottom + 4.0, 44.0 * s, 28.0 * s));
-    hits.footer_settings = Some(rect_f(pad + 46.0 * s, body_bottom + 4.0, 62.0 * s, 28.0 * s));
-    hits.footer_restart = Some(rect_f(pad + 112.0 * s, body_bottom + 4.0, 96.0 * s, 28.0 * s));
-    hits.footer_quit = Some(rect_f(w as f64 - pad - 34.0 * s, body_bottom + 4.0, 38.0 * s, 28.0 * s));
+    hits.footer_clear = Some(rect_f(pad - 2.0, body_bottom + 4.0, 46.0 * s, 30.0 * s));
+    hits.footer_settings = Some(rect_f(pad + 48.0 * s, body_bottom + 4.0, 66.0 * s, 30.0 * s));
+    hits.footer_restart = Some(rect_f(pad + 118.0 * s, body_bottom + 4.0, 102.0 * s, 30.0 * s));
+    hits.footer_quit = Some(rect_f(w as f64 - pad - 36.0 * s, body_bottom + 4.0, 40.0 * s, 30.0 * s));
 
     st.hits = hits;
 
@@ -1538,13 +1556,16 @@ fn open_settings_window() {
             st.hwnd,
             st.dpi_scale,
             st.surface_brush,
+            st.tray_icon,
+            st.small_icon,
             st.cfg.provider.clone(),
             st.cfg.env_key_for_provider().unwrap_or("OPENROUTER_API_KEY"),
             st.cfg.private_app.clone(),
             st.cfg.show_overlay,
         )))
     });
-    let (owner, s, surface_brush, provider, key_name, private_app, show_overlay) = match snapshot {
+    let (owner, s, surface_brush, tray_icon, small_icon, provider, key_name, private_app, show_overlay) = match snapshot
+    {
         Some(Err(existing_hwnd)) => {
             unsafe {
                 let _ = ShowWindow(existing_hwnd, SW_SHOW);
@@ -1573,8 +1594,8 @@ fn open_settings_window() {
         let _ = RegisterClassW(&wc);
     }
 
-    let dw = (420.0 * s) as i32;
-    let dh = (330.0 * s) as i32;
+    let dw = (430.0 * s) as i32;
+    let dh = (340.0 * s) as i32;
     let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) };
     let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) };
     let hwnd = match unsafe {
@@ -1597,7 +1618,22 @@ fn open_settings_window() {
         Err(_) => return,
     };
 
-    let font = make_font((13.0 * s) as i32, font_weight("normal"), "Segoe UI");
+    unsafe {
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_BIG as usize)),
+            Some(LPARAM(tray_icon.0 as isize)),
+        );
+        SendMessageW(
+            hwnd,
+            WM_SETICON,
+            Some(WPARAM(ICON_SMALL as usize)),
+            Some(LPARAM(small_icon.0 as isize)),
+        );
+    }
+
+    let font = make_font((14.5 * s).round() as i32, font_weight("normal"), "Segoe UI");
     let add_label = |text: &str, y: f64| {
         let tw = wide(text);
         let lbl = unsafe {
@@ -2281,7 +2317,7 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 if let Ok(mut guard) = c.try_borrow_mut()
                     && let Some(st) = guard.as_mut()
                 {
-                    let max_scroll = ((st.cfg.recent.len() as i32) * (42.0 * st.dpi_scale) as i32 - 140).max(0);
+                    let max_scroll = ((st.cfg.recent.len() as i32) * (48.0 * st.dpi_scale) as i32 - 140).max(0);
                     st.scroll_y = (st.scroll_y - delta / 3).clamp(0, max_scroll);
                     request_repaint(hwnd);
                 }
