@@ -32,7 +32,10 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::EM_SETCUEBANNER;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
-use windows::Win32::UI::Input::KeyboardAndMouse::{VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, SetFocus, UnregisterHotKey, VK_ESCAPE, VK_RETURN,
+    VK_SPACE,
+};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
@@ -40,16 +43,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, BM_GETCHECK, BM_SETCHECK, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CB_ADDSTRING, CB_GETCURSEL, CB_SETCURSEL,
     CBS_DROPDOWNLIST, CallWindowProcW, CreateIconIndirect, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, ES_PASSWORD, GWLP_WNDPROC, GetCursorPos,
-    GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HTCAPTION, ICON_BIG, ICON_SMALL,
-    ICONINFO, IDC_ARROW, IDC_HAND, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING, MB_OK, MB_YESNO,
-    MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage, RegisterClassW,
-    RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER,
-    SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu, TranslateMessage, WM_APP,
-    WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
-    WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, HICON, HTCAPTION,
+    ICON_BIG, ICON_SMALL, ICONINFO, IDC_ARROW, IDC_HAND, LoadCursorW, MB_DEFBUTTON2, MB_ICONERROR, MB_ICONWARNING,
+    MB_OK, MB_YESNO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MSG, MessageBoxW, PostMessageW, PostQuitMessage,
+    RegisterClassW, RegisterWindowMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_SHOW,
+    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer, SetWindowLongPtrW, SetWindowPos,
+    SetWindowTextW, ShowWindow, SystemParametersInfoW, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_RIGHTBUTTON, TrackPopupMenu,
+    TranslateMessage, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
+    WM_DESTROY, WM_HOTKEY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEWHEEL, WM_NCHITTEST, WM_PAINT,
+    WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON, WM_TIMER, WNDCLASSW, WNDPROC, WS_BORDER, WS_CAPTION, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPED, WS_POPUP, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 use windows::core::{PCWSTR, w};
 
@@ -71,6 +75,8 @@ const WM_TRAY: u32 = WM_APP + 1;
 const WM_WORKER: u32 = WM_APP + 2;
 const WM_SUBMIT_INPUT: u32 = WM_APP + 3;
 const TIMER_OVERLAY: usize = 1;
+const HOTKEY_SUMMON: i32 = 1;
+const HOTKEY_SUMMON_ALT: i32 = 2;
 
 const ID_TRAY_SHOW: usize = 1001;
 const ID_TRAY_DRY: usize = 1002;
@@ -485,7 +491,20 @@ fn run_gui_inner() -> Result<(), String> {
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
         let _ = SetForegroundWindow(hwnd);
+        let _ = SetFocus(Some(edit_hwnd));
         let _ = SetTimer(Some(hwnd), TIMER_OVERLAY, 16, None);
+        let _ = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_SUMMON,
+            MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT,
+            VK_SPACE.0 as u32,
+        );
+        let _ = RegisterHotKey(
+            Some(hwnd),
+            HOTKEY_SUMMON_ALT,
+            MOD_ALT | MOD_SHIFT | MOD_NOREPEAT,
+            VK_SPACE.0 as u32,
+        );
     }
 
     let mut msg = MSG::default();
@@ -500,6 +519,10 @@ fn run_gui_inner() -> Result<(), String> {
         if let Some(mut st) = cell.borrow_mut().take() {
             cancel_confirm_slot(&st.confirm_slot);
             let _ = st.worker_tx.send(WorkerCmd::Shutdown);
+            unsafe {
+                let _ = UnregisterHotKey(Some(st.hwnd), HOTKEY_SUMMON);
+                let _ = UnregisterHotKey(Some(st.hwnd), HOTKEY_SUMMON_ALT);
+            }
             remove_tray_icon(st.hwnd);
             if let Some(sc) = st.settings.take() {
                 unsafe {
@@ -550,7 +573,7 @@ fn create_drop_hicon(size: u32) -> Result<HICON, String> {
 
 fn add_tray_icon(hwnd: HWND, icon: HICON) {
     let mut tip = [0u16; 128];
-    let text = wide("Freefall");
+    let text = wide("Freefall (Ctrl+Shift+Space)");
     for (i, &c) in text.iter().take(127).enumerate() {
         tip[i] = c;
     }
@@ -1541,14 +1564,24 @@ fn run_deferred_ui(hwnd: HWND, deferred: Option<UiDeferred>) {
         UiDeferred::OpenSettings => {
             open_settings_window();
         }
-        UiDeferred::ShowPopover(visible) => unsafe {
-            if visible {
-                let _ = ShowWindow(hwnd, SW_SHOW);
-                let _ = SetForegroundWindow(hwnd);
-            } else {
-                let _ = ShowWindow(hwnd, SW_HIDE);
+        UiDeferred::ShowPopover(visible) => {
+            unsafe {
+                if visible {
+                    let _ = ShowWindow(hwnd, SW_SHOW);
+                    let _ = SetForegroundWindow(hwnd);
+                } else {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
             }
-        },
+            if visible {
+                let edit = APP_CTX.with(|c| c.try_borrow().ok().and_then(|g| g.as_ref().map(|st| st.edit_hwnd)));
+                if let Some(eh) = edit {
+                    unsafe {
+                        let _ = SetFocus(Some(eh));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2049,7 +2082,7 @@ fn show_tray_menu(hwnd: HWND, mode: Mode) {
             let _ = AppendMenuW(menu, flags, id, PCWSTR(lw.as_ptr()));
         }
     };
-    item(ID_TRAY_SHOW, "Open Freefall", false);
+    item(ID_TRAY_SHOW, "Open Freefall\tCtrl+Shift+Space", false);
     unsafe {
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
     }
@@ -2415,6 +2448,22 @@ unsafe extern "system" fn app_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 });
                 show_tray_menu(hwnd, mode);
             }
+            LRESULT(0)
+        }
+        WM_HOTKEY => {
+            let fg = unsafe { GetForegroundWindow() };
+            let deferred = APP_CTX.with(|c| {
+                if let Ok(mut guard) = c.try_borrow_mut()
+                    && let Some(st) = guard.as_mut()
+                {
+                    let is_active = st.popover_visible && (fg == hwnd || fg == st.edit_hwnd);
+                    st.popover_visible = !is_active;
+                    Some(UiDeferred::ShowPopover(st.popover_visible))
+                } else {
+                    None
+                }
+            });
+            run_deferred_ui(hwnd, deferred);
             LRESULT(0)
         }
         WM_COMMAND => {

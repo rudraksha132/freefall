@@ -642,6 +642,14 @@ fn drive_session() -> (Client<MemTransport>, Brain, FakeHandles) {
     (c, brain, handles)
 }
 
+#[test]
+fn full_screen_drive_can_type_text() {
+    let (mut c, mut brain, h) = drive_session();
+    let r = command(&mut brain, &mut c, json!([cmd("t1", "type \"hello world\"")]));
+    assert_eq!(r[0]["ok"], json!(true), "{r:?}");
+    assert!(!h.posted.borrow().is_empty(), "typed text posted in Drive mode");
+}
+
 fn cmd(id: &str, line: &str) -> Value {
     json!({"cmd_id": id, "line": line, "frame_seq": 1, "mode": "drive"})
 }

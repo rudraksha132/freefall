@@ -842,19 +842,32 @@ impl<T: Transport> Client<T> {
         })
     }
 
-    /// Whether keys would land in a password field of the bound target: the
-    /// last element line focused one, it has keyboard focus, or the last
-    /// click landed in one. Reads roles, frames and focus only (no value).
-    /// Fails closed: a read that fails (a timeout, a dead bus) or no frame
-    /// to read it for counts as a password field. Without a target nothing
-    /// is read (no other app's tree): Background needs a target, and this
-    /// client refuses Drive, so it counts as one too.
+    /// Whether keys would land in a password field: in Private mode, checks the
+    /// bound target's AX tree (failing closed). In full-screen Drive mode,
+    /// checks the foreground app's AX tree when available without blocking all
+    /// typing when no window/tree is readable.
     fn types_into_secure(&mut self) -> bool {
         if self.secure_focus {
             return true;
         }
         let Some(target) = self.binding() else {
-            return true;
+            if self.cfg.mode != Mode::Drive {
+                return true;
+            }
+            let Some(fg) = self.b.probe.frontmost() else {
+                return false;
+            };
+            let (clicked, m) = match self.clicked {
+                Some((p, m)) => (Some(p), m),
+                None => match self.frames.back() {
+                    Some((_, m)) => (None, *m),
+                    None => return false,
+                },
+            };
+            return match self.b.ax.tree(fg, m.region, m.frame) {
+                Ok(tree) => privacy::types_into_secure(&tree, fg, clicked),
+                Err(_) => false,
+            };
         };
         let (clicked, m) = match self.clicked {
             Some((p, m)) => (Some(p), m),
