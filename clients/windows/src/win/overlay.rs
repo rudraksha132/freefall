@@ -21,17 +21,18 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos, GetSystemMetrics, GetWindowLongPtrW,
-    HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE,
-    WM_LBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA, GetCursorPos, GetMessageExtraInfo, GetSystemMetrics,
+    GetWindowLongPtrW, HWND_TOPMOST, IDC_ARROW, IDC_HAND, LoadCursorW, RegisterClassW, SM_CXSCREEN, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, ULW_ALPHA,
+    UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WM_LBUTTONDOWN, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::w;
 
 use crate::canvas::Canvas;
 use crate::companion::{BuddyModel, BuddyState, Color, Palette, Point2, TIP_TO_CENTER_X, TIP_TO_CENTER_Y};
+use crate::keys::EXTRA_INFO;
 use crate::win::env::{draw_text_alpha, font_weight, measure_text};
 
 #[derive(Debug, Clone)]
@@ -243,10 +244,10 @@ impl CompanionOverlay {
         let center_x = tip.x + TIP_TO_CENTER_X * scale;
         let center_y = tip.y + TIP_TO_CENTER_Y * scale;
 
-        let mut min_x = center_x - 190.0 * scale;
-        let mut min_y = center_y - 70.0 * scale;
-        let mut max_x = center_x + 280.0 * scale;
-        let mut max_y = center_y + 115.0 * scale;
+        let mut min_x = center_x - 290.0 * scale;
+        let mut min_y = center_y - 110.0 * scale;
+        let mut max_x = center_x + 290.0 * scale;
+        let mut max_y = center_y + 130.0 * scale;
 
         for dot in &self.model.pose.trail {
             min_x = min_x.min(dot.point.x - 16.0 * scale);
@@ -263,8 +264,8 @@ impl CompanionOverlay {
 
         let ox = min_x.floor() as i32;
         let oy = min_y.floor() as i32;
-        let w = (max_x - min_x).ceil().clamp(120.0, 960.0) as u32;
-        let h = (max_y - min_y).ceil().clamp(100.0, 520.0) as u32;
+        let w = (max_x - min_x).ceil().clamp(120.0, 1280.0 * scale) as u32;
+        let h = (max_y - min_y).ceil().clamp(100.0, 720.0 * scale) as u32;
         self.last_w = w;
         self.last_h = h;
 
@@ -586,46 +587,74 @@ impl CompanionOverlay {
             }
             return;
         }
-        let sw = unsafe { GetSystemMetrics(SM_CXSCREEN) }.max(1) as u32;
-        let sh = unsafe { GetSystemMetrics(SM_CYSCREEN) }.max(1) as u32;
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let sw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) }.max(1) as u32;
+        let sh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) }.max(1) as u32;
+        let s = OVERLAY_CTX.with(|cell| {
+            cell.try_borrow()
+                .ok()
+                .and_then(|g| g.as_ref().map(|i| i.scale.max(1.0)))
+                .unwrap_or(1.0)
+        });
         let mut canvas = Canvas::new(sw, sh);
         for m in &self.model.ink {
             let op = m.opacity(time);
             if op <= 0.01 {
                 continue;
             }
+            let mx = m.x - vx as f64;
+            let my = m.y - vy as f64;
+            let mx2 = m.x2 - vx as f64;
+            let my2 = m.y2 - vy as f64;
             let col = m.color.scale_alpha(op);
             match m.shape.as_str() {
                 "circle" => {
-                    canvas.stroke_circle(m.x + m.w * 0.5, m.y + m.h * 0.5, m.w.max(m.h) * 0.5, 3.0, col);
+                    canvas.stroke_circle(mx + m.w * 0.5, my + m.h * 0.5, m.w.max(m.h) * 0.5, 3.0 * s, col);
                 }
                 "highlight" => {
-                    canvas.fill_round_rect(m.x - 3.0, m.y - 3.0, m.w + 6.0, m.h + 6.0, 6.0, col.scale_alpha(0.16));
-                    canvas.stroke_round_rect(m.x - 3.0, m.y - 3.0, m.w + 6.0, m.h + 6.0, 6.0, 2.5, col);
+                    canvas.fill_round_rect(
+                        mx - 3.0 * s,
+                        my - 3.0 * s,
+                        m.w + 6.0 * s,
+                        m.h + 6.0 * s,
+                        6.0 * s,
+                        col.scale_alpha(0.16),
+                    );
+                    canvas.stroke_round_rect(
+                        mx - 3.0 * s,
+                        my - 3.0 * s,
+                        m.w + 6.0 * s,
+                        m.h + 6.0 * s,
+                        6.0 * s,
+                        2.5 * s,
+                        col,
+                    );
                 }
                 "arrow" => {
-                    canvas.draw_arrow(m.x, m.y, m.x2, m.y2, col);
+                    canvas.draw_arrow(mx, my, mx2, my2, col);
                 }
                 "label" => {
                     if !m.text.is_empty() {
-                        let (tw, th) = measure_text(&m.text, 280, 13, font_weight("semibold"), true);
-                        let bw = tw as f64 + 20.0;
-                        let bh = th as f64 + 10.0;
-                        let bx = (m.x + m.w * 0.5 - bw * 0.5).clamp(8.0, (sw as f64 - bw - 8.0).max(8.0));
-                        let by = if m.y + m.h + 10.0 + bh < sh as f64 {
-                            m.y + m.h + 10.0
+                        let fpx = (13.0 * s).round() as i32;
+                        let (tw, th) = measure_text(&m.text, (280.0 * s) as i32, fpx, font_weight("semibold"), true);
+                        let bw = tw as f64 + 20.0 * s;
+                        let bh = th as f64 + 10.0 * s;
+                        let bx = (mx + m.w * 0.5 - bw * 0.5).clamp(8.0 * s, (sw as f64 - bw - 8.0 * s).max(8.0 * s));
+                        let by = if my + m.h + 10.0 * s + bh < sh as f64 {
+                            my + m.h + 10.0 * s
                         } else {
-                            (m.y - 10.0 - bh).max(8.0)
+                            (my - 10.0 * s - bh).max(8.0 * s)
                         };
                         canvas.fill_round_rect(bx, by, bw, bh, bh * 0.5, col);
                         draw_text_alpha(
                             &mut canvas,
                             &m.text,
-                            (bx + 10.0) as i32,
-                            (by + 5.0) as i32,
+                            (bx + 10.0 * s) as i32,
+                            (by + 5.0 * s) as i32,
                             tw + 4,
                             th + 4,
-                            13,
+                            fpx,
                             font_weight("semibold"),
                             Color::rgba(255, 255, 255, (op * 255.0) as u8),
                             true,
@@ -633,7 +662,7 @@ impl CompanionOverlay {
                     }
                 }
                 _ => {
-                    canvas.fill_dashed_round_rect(m.x, m.y, m.w, m.h, 2.2, col);
+                    canvas.fill_dashed_round_rect(mx, my, m.w, m.h, 2.2 * s, col);
                 }
             }
         }
@@ -649,7 +678,7 @@ impl CompanionOverlay {
             }
         });
         if let Some((ink_hwnd, show)) = ink_target {
-            present_layered(ink_hwnd, 0, 0, &canvas);
+            present_layered(ink_hwnd, vx, vy, &canvas);
             if show {
                 unsafe {
                     let _ = ShowWindow(ink_hwnd, SW_SHOWNOACTIVATE);
@@ -744,6 +773,9 @@ fn pt_in_rect(pt: Point2, r: RECT) -> bool {
 
 unsafe extern "system" fn overlay_wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if msg == WM_LBUTTONDOWN {
+        if unsafe { GetMessageExtraInfo().0 } == EXTRA_INFO as isize {
+            return LRESULT(0);
+        }
         let tag = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) };
         if tag == 1 {
             let pt = current_pointer();

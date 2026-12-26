@@ -1435,6 +1435,13 @@ fn submit_edit_text(st: &mut AppState) -> Option<UiDeferred> {
     }
     let mode = st.cfg.parsed_mode();
     if mode == Mode::Background && st.cfg.private_app.is_none() {
+        st.answer = Some(
+            "Background mode needs a target app selected in Settings. Pick one, or switch to Drive mode to control your whole screen."
+                .into(),
+        );
+        st.answer_is_problem = true;
+        st.answer_note = None;
+        request_repaint(st.hwnd);
         return Some(UiDeferred::OpenSettings);
     }
     if mode == Mode::Drive && !st.cfg.drive_consent {

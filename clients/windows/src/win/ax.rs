@@ -254,6 +254,9 @@ impl Accessibility for WinAx {
         let current = if matches!(action, AxAction::Insert(_)) && !e.is_password {
             // SAFETY: ValuePattern on a live, non-password element of the target.
             unsafe {
+                if live.CurrentIsPassword().map(|b| b.as_bool()).unwrap_or(true) {
+                    return Err("bad_command: password field".into());
+                }
                 let p = live
                     .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
                     .ok();

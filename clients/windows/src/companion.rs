@@ -508,8 +508,11 @@ impl BuddyModel {
         self.ink.retain(|m| time - m.started < m.ttl);
         if self.confirm.is_none()
             && self.bubble.is_none()
-            && let Some(t) = self.hide_at
-            && time >= t
+            && (self.hide_at.is_some_and(|t| time >= t)
+                || (self.state == BuddyState::Idle
+                    && self.hide_at.is_none()
+                    && self.ink.is_empty()
+                    && self.flight.is_none()))
         {
             self.visible = false;
             self.hide_at = None;

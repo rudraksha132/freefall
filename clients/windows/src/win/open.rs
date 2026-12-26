@@ -13,10 +13,12 @@ use windows::Win32::System::Registry::{
     RegQueryValueExW,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86,
-    FOLDERID_StartMenu, FOLDERID_System, FOLDERID_Videos, KNOWN_FOLDER_FLAG, SEE_MASK_FLAG_NO_UI,
-    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
+    BHID_EnumItems, FOLDERID_AppsFolder, FOLDERID_CommonStartMenu, FOLDERID_Desktop, FOLDERID_Documents,
+    FOLDERID_Downloads, FOLDERID_LocalAppData, FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile,
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_StartMenu, FOLDERID_System, FOLDERID_Videos,
+    IEnumShellItems, IShellItem, KF_FLAG_DEFAULT, KNOWN_FOLDER_FLAG, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS,
+    SHELLEXECUTEINFOW, SHGetKnownFolderItem, SHGetKnownFolderPath, SIGDN_NORMALDISPLAY, SIGDN_PARENTRELATIVEPARSING,
+    ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{SW_SHOWNOACTIVATE, SW_SHOWNORMAL};
 use windows::core::{GUID, PCWSTR};
@@ -72,6 +74,11 @@ pub fn open(target: &str, mode: Mode, bound: Option<&str>) -> Result<OpenOutcome
             let home = known_folder_path(KnownFolder::Home).ok();
             let resolved = expand_tilde(&raw, home.as_deref());
             if resolved.is_dir() {
+                if let Some(bound_app) = bound {
+                    return Err(format!(
+                        "off_target_app: cannot open folder outside '{bound_app}' in Private mode"
+                    ));
+                }
                 shell_open_path(&resolved, n_show)?;
                 return Ok(OpenOutcome {
                     kind: OpenKind::Folder,
@@ -98,14 +105,22 @@ pub fn open(target: &str, mode: Mode, bound: Option<&str>) -> Result<OpenOutcome
             }
             Err(format!("open_not_found: '{}' does not exist", resolved.display()))
         }
-        ParsedTarget::App(name) => {
-            let resolved = find_app(&name)?;
-            shell_open_path(&resolved, n_show)?;
-            Ok(OpenOutcome {
-                kind: OpenKind::App,
-                opened_app: display_name_for_path(&resolved),
-            })
-        }
+        ParsedTarget::App(name) => match find_app(&name)? {
+            ResolvedApp::Path(resolved) => {
+                shell_open_path(&resolved, n_show)?;
+                Ok(OpenOutcome {
+                    kind: OpenKind::App,
+                    opened_app: display_name_for_path(&resolved),
+                })
+            }
+            ResolvedApp::ShellTarget { target, display } => {
+                shell_open(&target, n_show)?;
+                Ok(OpenOutcome {
+                    kind: OpenKind::App,
+                    opened_app: display.or(Some(name)),
+                })
+            }
+        },
     }
 }
 
@@ -169,14 +184,38 @@ fn display_name_for_path(path: &Path) -> Option<String> {
     path.file_stem().and_then(OsStr::to_str).map(str::to_string)
 }
 
-fn find_app(name: &str) -> Result<PathBuf, String> {
+enum ResolvedApp {
+    Path(PathBuf),
+    ShellTarget { target: String, display: Option<String> },
+}
+
+fn app_key_matches(candidate: &str, wanted_key: &str) -> bool {
+    let ck = normalize_app_key(candidate);
+    if ck.is_empty() || wanted_key.is_empty() {
+        return false;
+    }
+    if ck == wanted_key {
+        return true;
+    }
+    if let Some(stripped) = wanted_key
+        .strip_suffix("browser")
+        .or_else(|| wanted_key.strip_suffix("app"))
+        .filter(|s| !s.is_empty())
+        && ck == stripped
+    {
+        return true;
+    }
+    false
+}
+
+fn find_app(name: &str) -> Result<ResolvedApp, String> {
     let candidates = candidate_exe_names(name);
     let wanted_key = normalize_app_key(name);
 
     // 1. Registered App Paths in HKCU / HKLM.
     for exe in &candidates {
         if let Some(p) = lookup_app_paths(exe) {
-            return Ok(p);
+            return Ok(ResolvedApp::Path(p));
         }
     }
 
@@ -185,7 +224,7 @@ fn find_app(name: &str) -> Result<PathBuf, String> {
         for exe in &candidates {
             let p = sys_dir.join(exe);
             if p.is_file() {
-                return Ok(p);
+                return Ok(ResolvedApp::Path(p));
             }
         }
     }
@@ -194,22 +233,30 @@ fn find_app(name: &str) -> Result<PathBuf, String> {
             for exe in &candidates {
                 let p = dir.join(exe);
                 if p.is_file() {
-                    return Ok(p);
+                    return Ok(ResolvedApp::Path(p));
                 }
             }
         }
     }
 
-    // 3. Start Menu shortcuts (.lnk), which cover Store/UWP and desktop apps.
+    // 3. Start Menu shortcuts (.lnk), which cover many desktop apps.
     for guid in [&FOLDERID_StartMenu, &FOLDERID_CommonStartMenu] {
         if let Ok(menu) = known_folder_guid(guid)
             && let Some(p) = find_lnk_in_dir(&menu, &wanted_key, 4)
         {
-            return Ok(p);
+            return Ok(ResolvedApp::Path(p));
         }
     }
 
-    // 4. Direct executables under Program Files / LocalAppData\Programs.
+    // 4. shell:AppsFolder (covers Store/MSIX apps like Photos, Arc, WhatsApp, etc.).
+    if let Some((aumid, display)) = find_apps_folder_target(&wanted_key) {
+        return Ok(ResolvedApp::ShellTarget {
+            target: format!(r"shell:AppsFolder\{aumid}"),
+            display: Some(display),
+        });
+    }
+
+    // 5. Direct executables under Program Files / LocalAppData\Programs.
     for guid in [
         &FOLDERID_ProgramFiles,
         &FOLDERID_ProgramFilesX86,
@@ -223,13 +270,44 @@ fn find_app(name: &str) -> Result<PathBuf, String> {
             };
             for root in roots {
                 if let Some(p) = find_exe_in_dir(&root, &candidates, 3) {
-                    return Ok(p);
+                    return Ok(ResolvedApp::Path(p));
                 }
             }
         }
     }
 
     Err(format!("open_not_found: could not find '{name}'"))
+}
+
+fn find_apps_folder_target(wanted_key: &str) -> Option<(String, String)> {
+    unsafe {
+        let folder: IShellItem = SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None).ok()?;
+        let enum_items: IEnumShellItems = folder.BindToHandler(None, &BHID_EnumItems).ok()?;
+        let mut batch: [Option<IShellItem>; 1] = [None];
+        let mut fetched = 0u32;
+        while enum_items.Next(&mut batch, Some(&mut fetched)).is_ok() && fetched > 0 {
+            if let Some(item) = batch[0].take() {
+                let disp_pw = item.GetDisplayName(SIGDN_NORMALDISPLAY).ok();
+                let aumid_pw = item.GetDisplayName(SIGDN_PARENTRELATIVEPARSING).ok();
+                let disp = disp_pw.and_then(|p| {
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                });
+                let aumid = aumid_pw.and_then(|p| {
+                    let s = p.to_string().ok();
+                    CoTaskMemFree(Some(p.0 as *const _));
+                    s
+                });
+                if let (Some(d), Some(id)) = (disp, aumid)
+                    && app_key_matches(&d, wanted_key)
+                {
+                    return Some((id, d));
+                }
+            }
+        }
+    }
+    None
 }
 
 fn lookup_app_paths(exe: &str) -> Option<PathBuf> {
@@ -246,8 +324,13 @@ fn lookup_app_paths(exe: &str) -> Option<PathBuf> {
             let _ = RegCloseKey(hkey);
         }
         if let Some(raw) = val {
-            let cleaned = raw.trim().trim_matches('"');
-            let expanded = expand_env_vars(cleaned);
+            let trimmed = raw.trim();
+            let exe_part = if let Some(after_q) = trimmed.strip_prefix('"') {
+                after_q.split('"').next().unwrap_or(after_q)
+            } else {
+                trimmed
+            };
+            let expanded = expand_env_vars(exe_part);
             let p = PathBuf::from(expanded);
             if p.is_file() {
                 return Some(p);
@@ -323,7 +406,7 @@ fn find_lnk_in_dir(dir: &Path, wanted_key: &str, depth: usize) -> Option<PathBuf
             .and_then(OsStr::to_str)
             .is_some_and(|e| e.eq_ignore_ascii_case("lnk"))
             && let Some(stem) = p.file_stem().and_then(OsStr::to_str)
-            && normalize_app_key(stem) == wanted_key
+            && app_key_matches(stem, wanted_key)
         {
             return Some(p);
         }

@@ -251,7 +251,7 @@ pub fn make_font(height_px: i32, weight: i32, face: &str) -> HGDIOBJ {
             windows::Win32::Graphics::Gdi::DEFAULT_CHARSET,
             windows::Win32::Graphics::Gdi::OUT_DEFAULT_PRECIS,
             windows::Win32::Graphics::Gdi::CLIP_DEFAULT_PRECIS,
-            windows::Win32::Graphics::Gdi::FONT_QUALITY(windows::Win32::Graphics::Gdi::CLEARTYPE_NATURAL_QUALITY as u8),
+            windows::Win32::Graphics::Gdi::ANTIALIASED_QUALITY,
             0,
             PCWSTR(face_w.as_ptr()),
         )
@@ -325,33 +325,33 @@ pub fn draw_text_alpha(
         };
         let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
         let bmp = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0);
-        if let Ok(hbmp) = bmp
-            && !bits.is_null()
-        {
-            let old_bmp = SelectObject(dc, HGDIOBJ(hbmp.0));
-            SetBkColor(dc, windows::Win32::Foundation::COLORREF(0x0000_0000));
-            SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
-            let mut rc = RECT {
-                left: 0,
-                top: 0,
-                right: tw,
-                bottom: th,
-            };
-            DrawTextW(dc, &mut text_w, &mut rc, flags);
-            let _ = GdiFlush();
+        if let Ok(hbmp) = bmp {
+            if !bits.is_null() {
+                let old_bmp = SelectObject(dc, HGDIOBJ(hbmp.0));
+                SetBkColor(dc, windows::Win32::Foundation::COLORREF(0x0000_0000));
+                SetTextColor(dc, windows::Win32::Foundation::COLORREF(0x00FF_FFFF));
+                let mut rc = RECT {
+                    left: 0,
+                    top: 0,
+                    right: tw,
+                    bottom: th,
+                };
+                DrawTextW(dc, &mut text_w, &mut rc, flags);
+                let _ = GdiFlush();
 
-            let src = std::slice::from_raw_parts(bits.cast::<u8>(), (tw as usize) * (th as usize) * 4);
-            for row in 0..th {
-                for col in 0..tw {
-                    let i = ((row as usize) * (tw as usize) + (col as usize)) * 4;
-                    let raw = (src[i] as f64 + src[i + 1] as f64 + src[i + 2] as f64) / (3.0 * 255.0);
-                    if raw > 0.01 {
-                        let cov = raw.powf(0.45);
-                        canvas.blend_px(x + col, y + row, color, cov);
+                let src = std::slice::from_raw_parts(bits.cast::<u8>(), (tw as usize) * (th as usize) * 4);
+                for row in 0..th {
+                    for col in 0..tw {
+                        let i = ((row as usize) * (tw as usize) + (col as usize)) * 4;
+                        let raw = (src[i] as f64 + src[i + 1] as f64 + src[i + 2] as f64) / (3.0 * 255.0);
+                        if raw > 0.01 {
+                            let cov = raw.powf(0.45);
+                            canvas.blend_px(x + col, y + row, color, cov);
+                        }
                     }
                 }
+                SelectObject(dc, old_bmp);
             }
-            SelectObject(dc, old_bmp);
             let _ = DeleteObject(HGDIOBJ(hbmp.0));
         }
 
